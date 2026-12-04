@@ -1,0 +1,25 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+coverage/
+npm-debug.log*
+*.log
+
+# Local data and generated documents
+*.db
+*.sqlite
+*.pdf
+uploads/
+cookies.txt
+
+# Local tooling (machine-specific paths and permission grants)
+.claude/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,253 @@
+# CareerPilot AI
+
+CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication and a protected account endpoint.
+
+## Current scope
+
+**Implemented:** backend foundation and authentication — registration, login, short-lived access JWTs, rotating HTTP-only refresh-token cookies, logout, rate limiting, and `GET /api/users/me`.
+
+**Not implemented yet:** frontend functionality, AI/LLMs, RAG, profiles and the knowledge base, job or startup discovery, matching, resume generation, email, Redis, or queue workers. The client directory is only a placeholder. PostgreSQL is the only required container; Node runs directly on the host.
+
+## Prerequisites
+
+- Node.js 24.23.0 LTS (pinned in `.nvmrc`; install with a Node version manager such as nvm)
+- npm (included with Node)
+- Docker Engine with the Compose plugin
+
+The project pins Node.js 24.23.0 LTS. If an older Node version is installed, install the pinned version before using the commands below (`npm` itself warns when the engine requirement is not met).
+
+## Repository layout
+
+```text
+careerpilot-ai/
+├── client/                     # placeholder for the future React + Vite app
+├── server/
+│   ├── prisma/
+│   │   ├── schema.prisma       # User and RefreshToken models
+│   │   └── migrations/         # pgvector, then authentication models
+│   ├── src/
+│   │   ├── config/env.js       # Zod-validated environment loader
+│   │   ├── middleware/         # validation, auth, Origin check, error handling
+│   │   ├── modules/auth/       # password, tokens, service, controller, routes, limits
+│   │   ├── modules/users/      # GET /api/users/me
+│   │   ├── routes/health.js    # /api/health and /api/ready
+│   │   ├── utils/              # logger, HttpError, safe-user mapper
+│   │   ├── app.js              # builds and exports the Express app
+│   │   └── server.js           # process startup and graceful shutdown
+│   ├── tests/
+│   │   ├── unit/               # no database needed (fake Prisma)
+│   │   └── integration/        # needs the Compose database
+│   ├── package.json
+│   └── .env.example
+├── docker-compose.yml
+├── .nvmrc
+├── .gitignore
+└── README.md
+```
+
+## Local setup
+
+From the project root:
+
+```bash
+nvm install
+nvm use
+cp server/.env.example server/.env
+```
+
+The example values are local-development placeholders only. Edit `server/.env` if your local database port or credentials differ. `.env` is ignored by Git.
+
+Start PostgreSQL with pgvector. Compose reads `server/.env`, so the credentials match Prisma; the named `postgres_data` volume persists data:
+
+```bash
+docker compose --env-file server/.env up -d db
+```
+
+The database container listens on host port `5432`. To change it, set `POSTGRES_PORT` in `server/.env` and use the same host port in `DATABASE_URL`.
+
+Install packages and generate Prisma Client:
+
+```bash
+cd server
+npm ci
+npm run prisma:generate
+```
+
+Apply the checked-in migrations to the local database:
+
+```bash
+npm run db:deploy
+```
+
+Two migrations run: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`) and the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`). The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
+
+Start the API in development mode:
+
+```bash
+npm run dev
+```
+
+Or run the production process:
+
+```bash
+npm start
+```
+
+## Health and readiness
+
+- `GET http://localhost:3000/api/health` checks that the Node process responds and does not query PostgreSQL.
+- `GET http://localhost:3000/api/ready` checks PostgreSQL using Prisma and returns `503` if it is unavailable.
+
+Example responses:
+
+```json
+{"success":true,"data":{"status":"ok"}}
+```
+
+```json
+{"success":true,"data":{"status":"ready"}}
+```
+
+A dependency failure returns a safe response without database details:
+
+```json
+{"success":false,"error":{"code":"SERVICE_UNAVAILABLE","message":"A required service is unavailable."}}
+```
+
+Unknown routes return the standard error envelope:
+
+```json
+{"success":false,"error":{"code":"NOT_FOUND","message":"The requested resource was not found."}}
+```
+
+Try the endpoints with curl:
+
+```bash
+curl -i http://localhost:3000/api/health
+curl -i http://localhost:3000/api/ready
+```
+
+## Tests and migrations
+
+The unit suite uses Node's built-in test runner with injection (including an in-memory fake Prisma client for auth flows); it does not require PostgreSQL:
+
+```bash
+cd server
+npm test
+```
+
+For real PostgreSQL integration checks (readiness, registration, duplicate conflict, login, refresh rotation and replay, logout, `/api/users/me`, rate limiting), start Compose, ensure `server/.env` has `DATABASE_URL`, `ACCESS_TOKEN_SECRET` and `CORS_ORIGINS`, apply the migrations, then run:
+
+```bash
+cd server
+npm run db:deploy
+npm run test:integration
+```
+
+Integration tests are skipped with a message when `DATABASE_URL` is not configured. They create accounts under a unique per-run email suffix and delete only those accounts afterwards (tokens cascade), so a shared development database is never wiped. `npm test` exits non-zero on any failure.
+
+Migration commands:
+
+```bash
+npm run db:migrate  # create/apply migrations during local development
+npm run db:deploy   # apply checked-in migrations in a deployed environment
+npm run db:status   # show migration status
+```
+
+## Stop local infrastructure
+
+Stop the container while preserving the named database volume:
+
+```bash
+docker compose down
+```
+
+To intentionally delete the local database data too:
+
+```bash
+docker compose down -v
+```
+
+## Configuration
+
+`server/src/config/env.js` reads environment variables (including `server/.env`, since the server commands run from `server/`) and validates them with Zod at startup:
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `NODE_ENV` | No | `development` (default), `test` or `production` |
+| `PORT` | No | Integer 1–65535; defaults to `3000` |
+| `DATABASE_URL` | Yes | PostgreSQL URL used by Prisma |
+| `CORS_ORIGINS` | No | Comma-separated explicit origin allowlist; empty disables CORS |
+| `LOG_LEVEL` | No | Pino level; defaults to `info` |
+| `TRUST_PROXY` | No | `true`/`false`/`1`/`0`; set only behind a trusted reverse proxy |
+| `ACCESS_TOKEN_SECRET` | Yes | HS256 signing key, **at least 32 characters** |
+| `ACCESS_TOKEN_ISSUER` | No | JWT `iss` claim; defaults to `careerpilot-api` |
+| `ACCESS_TOKEN_AUDIENCE` | No | JWT `aud` claim; defaults to `careerpilot-client` |
+| `ACCESS_TOKEN_TTL_SECONDS` | No | 60–3600; defaults to `900` (15 minutes) |
+| `REFRESH_TOKEN_TTL_DAYS` | No | 1–90; defaults to `30` |
+
+Invalid configuration stops the process with exit code 1 and a message naming the failing setting (never echoing the value). CORS is credentialed but only for exact allowlisted origins and never a wildcard. Request logs include the method, path without query string, request ID, and response status only; request bodies, cookies, authorization headers, and query values are not logged. Production error responses contain no stack traces or internal error details.
+
+Generate a signing secret per environment:
+
+```bash
+openssl rand -base64 48
+```
+
+## Authentication
+
+Phase 2 adds multi-user authentication. Access tokens are short-lived JWTs held in client memory; the refresh token lives only in an HTTP-only cookie.
+
+**Models:** `User` (`id`, unique lowercase `email`, `displayName`, Argon2id `passwordHash`, `role` enum `USER`/`ADMIN`, timestamps, `lastLoginAt`) and `RefreshToken` (`userId`, `familyId`, SHA-256 `tokenHash`, family `expiresAt`, `consumedAt`, `revokedAt`). Deleting a user cascades to their tokens.
+
+### Endpoints
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| POST | `/api/auth/register` | 201; always creates `USER`; returns user + access token; sets refresh cookie |
+| POST | `/api/auth/login` | 200; generic `INVALID_CREDENTIALS` on any failure |
+| POST | `/api/auth/refresh` | 200; rotates the cookie; `401 INVALID_REFRESH_TOKEN` otherwise |
+| POST | `/api/auth/logout` | 200; idempotent; revokes the token family and clears the cookie |
+| GET | `/api/users/me` | 200; requires `Authorization: Bearer <access-token>` |
+
+Registration returns `409 EMAIL_ALREADY_REGISTERED` for a duplicate address and `400 VALIDATION_ERROR` with field details for invalid input (password must be 12–128 characters; display name at most 80; email at most 254). `refresh` and `logout` validate the `Origin` header against `CORS_ORIGINS`; an unapproved origin returns `403 ORIGIN_NOT_ALLOWED`.
+
+### Try it
+
+```bash
+# Register and keep the refresh cookie in a jar
+curl -i -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"displayName":"Alex Example","email":"alex@example.com","password":"a-long-password-12"}' \
+  http://localhost:3000/api/auth/register
+
+# Copy data.accessToken from the response, then call the protected route
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/api/users/me
+
+# Rotate the refresh token; an allowed Origin is required on cookie routes
+curl -i -b cookies.txt -c cookies.txt -X POST -H 'Origin: http://localhost:5173' \
+  http://localhost:3000/api/auth/refresh
+
+# Log out
+curl -i -b cookies.txt -c cookies.txt -X POST -H 'Origin: http://localhost:5173' \
+  http://localhost:3000/api/auth/logout
+```
+
+### Security behaviour
+
+- **Passwords:** Argon2id at the library's maintained defaults; only the hash is stored, never returned, never logged.
+- **Access JWT:** HS256, 15 minutes, claims `sub`, `iss`, `aud`, `iat`, `exp`, `jti`; verification pins the algorithm, issuer and audience. Changing `ACCESS_TOKEN_SECRET` invalidates every outstanding access token.
+- **Refresh token:** 32 random bytes, base64url; only its SHA-256 digest is stored. Cookie is `HttpOnly`, `Path=/api/auth`, `SameSite=Lax`, and `Secure` when `NODE_ENV=production`. The cookie lifetime mirrors the family's 30-day absolute expiry; rotation copies that expiry forward so a session can never be extended indefinitely.
+- **Rotation and replay:** each refresh atomically consumes the presented token (conditional update) and inserts a successor in the same family. Presenting an already-consumed token revokes the entire family and requires a fresh login. Concurrent refreshes cannot yield two valid successors.
+- **Logout caveat:** logout revokes refresh access immediately, but an already-issued access JWT remains valid until it expires (at most 15 minutes) because access tokens are stateless.
+- **CORS/CSRF:** credentialed CORS with an exact origin allowlist; cookie routes additionally check `Origin`. In production a missing `Origin` on those routes is rejected. Frontend and API should be served same-site; moving to cross-site cookies (`SameSite=None`) requires `Secure` and a documented deployment review.
+- **Rate limits:** login 10 per 15 minutes, registration 5 per hour, refresh 60 per minute, per IP, returning `429 RATE_LIMITED`. Counters are in memory, so they are per-instance; a shared Redis store is required before running more than one API instance.
+- **Deferred to later phases:** email verification, password reset, OAuth login, frontend auth UI and account deletion.
+
+## Troubleshooting
+
+- **Database connection refused:** Check `docker compose ps` and `docker compose logs db`; wait for its health check before migration or API readiness.
+- **Port 5432 already in use:** Set `POSTGRES_PORT` in `server/.env` (for example `5433`) and update the host port in `DATABASE_URL` to match. Restart Compose after changing the port.
+- **API port already in use:** Change `PORT` in `server/.env` and use the new port in curl URLs.
+- **Prisma client or schema out of date:** Run `npm run prisma:generate` after installing dependencies or changing the schema.
+- **pgvector extension error:** Confirm that the `pgvector/pgvector:pg17` image is running and re-run `npm run db:deploy`.
+- **Node engine mismatch:** Run `nvm use` from the project root and confirm `node --version` reports v24.23.0.
