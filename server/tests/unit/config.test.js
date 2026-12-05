@@ -35,7 +35,90 @@ test('parses a complete environment into typed configuration', () => {
       ttlSeconds: 900,
     },
     refreshTokenTtlDays: 30,
+    storageRoot: './storage',
+    githubToken: undefined,
+    ai: {
+      ollama: {
+        baseUrl: 'http://127.0.0.1:11434',
+        chatModel: 'qwen25-coder-3b:latest',
+        embedModel: 'nomic-embed-text:v1.5',
+        timeoutMs: 120000,
+        keepAlive: '5m',
+        embedBatchSize: 8,
+        concurrency: 1,
+      },
+      cloudEnabled: false,
+      geminiApiKey: undefined,
+      geminiModel: 'gemini-2.5-flash',
+      geminiTimeoutMs: 60000,
+      defaultProvider: 'local',
+      fallbackEnabled: false,
+      embeddingDimensions: 768,
+    },
+    rag: {
+      chunkSize: 1500,
+      chunkOverlap: 200,
+      topK: 5,
+      minSimilarity: 0,
+      maxContextChars: 12000,
+    },
   });
+});
+
+test('parses AI and RAG overrides', () => {
+  const config = parseConfig({
+    ...validEnv,
+    OLLAMA_BASE_URL: 'http://192.168.1.10:11434',
+    OLLAMA_CHAT_MODEL: 'fluently-qwen3-4b:latest',
+    OLLAMA_TIMEOUT_MS: '180000',
+    AI_CLOUD_ENABLED: 'true',
+    GEMINI_API_KEY: 'test-key-not-real',
+    EMBEDDING_DIMENSIONS: '1024',
+    RAG_TOP_K: '10',
+    RAG_MIN_SIMILARITY: '0.35',
+    AI_LOCAL_CONCURRENCY: '2',
+  });
+
+  assert.equal(config.ai.ollama.baseUrl, 'http://192.168.1.10:11434');
+  assert.equal(config.ai.ollama.chatModel, 'fluently-qwen3-4b:latest');
+  assert.equal(config.ai.ollama.timeoutMs, 180000);
+  assert.equal(config.ai.cloudEnabled, true);
+  assert.equal(config.ai.embeddingDimensions, 1024);
+  assert.equal(config.ai.ollama.concurrency, 2);
+  assert.equal(config.rag.topK, 10);
+  assert.equal(config.rag.minSimilarity, 0.35);
+});
+
+test('rejects invalid AI configuration without echoing secrets', () => {
+  assert.throws(
+    () => parseConfig({ ...validEnv, OLLAMA_BASE_URL: 'not-a-url' }),
+    (error) => error instanceof ConfigurationError && /OLLAMA_BASE_URL/.test(error.message),
+  );
+  assert.throws(
+    () => parseConfig({ ...validEnv, RAG_MIN_SIMILARITY: '1.5' }),
+    (error) => error instanceof ConfigurationError && /RAG_MIN_SIMILARITY/.test(error.message),
+  );
+  assert.throws(
+    () => parseConfig({ ...validEnv, AI_DEFAULT_PROVIDER: 'magic' }),
+    (error) => error instanceof ConfigurationError && /AI_DEFAULT_PROVIDER/.test(error.message),
+  );
+});
+
+test('the API starts without any cloud AI configuration', () => {
+  const config = parseConfig({ ...validEnv });
+  assert.equal(config.ai.cloudEnabled, false);
+  assert.equal(config.ai.geminiApiKey, undefined);
+});
+
+test('parses optional storage and GitHub settings', () => {
+  const config = parseConfig({
+    ...validEnv,
+    STORAGE_ROOT: '/var/lib/careerpilot/documents',
+    GITHUB_TOKEN: 'ghp_example_only_not_a_real_token',
+  });
+
+  assert.equal(config.storageRoot, '/var/lib/careerpilot/documents');
+  assert.equal(config.githubToken, 'ghp_example_only_not_a_real_token');
 });
 
 test('applies safe defaults for optional values', () => {

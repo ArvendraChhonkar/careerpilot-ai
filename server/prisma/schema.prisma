@@ -7,43 +7,536 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2 — authentication
+// ---------------------------------------------------------------------------
+
 enum UserRole {
   USER
   ADMIN
 }
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  email        String   @unique @db.VarChar(254)
-  displayName  String   @db.VarChar(80)
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique @db.VarChar(254)
+  displayName  String    @db.VarChar(80)
   // Argon2id hash only. Never selected into API responses or logs.
-  passwordHash String   @db.VarChar(255)
-  role         UserRole @default(USER)
-  createdAt    DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+  passwordHash String    @db.VarChar(255)
+  role         UserRole  @default(USER)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
   lastLoginAt  DateTime? @db.Timestamptz(3)
 
   refreshTokens RefreshToken[]
+
+  // Phase 3 — knowledge base. Every relation cascades: deleting a user removes
+  // all of their private professional data.
+  profile           UserProfile?
+  education         Education[]
+  skills            Skill[]
+  projects          Project[]
+  experience        Experience[]
+  achievements      Achievement[]
+  certifications    Certification[]
+  publications      Publication[]
+  careerPreference  CareerPreference?
+  documents         Document[]
+  githubRepositories GitHubRepository[]
+
+  // Phase 4 — AI preferences and retrieval index
+  aiSettings        AIUserSettings?
+  knowledgeChunks   KnowledgeChunk[]
+  knowledgeIndex    KnowledgeIndexState?
 
   @@index([createdAt])
 }
 
 model RefreshToken {
-  id           String    @id @default(uuid()) @db.Uuid
-  userId       String    @db.Uuid
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
   // One login session = one family. Rotation keeps the family but mints a new row.
-  familyId     String    @db.Uuid
+  familyId   String    @db.Uuid
   // SHA-256 hex digest of the opaque token. The raw token is never stored.
-  tokenHash    String    @unique @db.VarChar(64)
+  tokenHash  String    @unique @db.VarChar(64)
   // Absolute family expiry. Rotation copies it forward rather than extending it.
-  expiresAt    DateTime  @db.Timestamptz(3)
-  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
-  consumedAt   DateTime? @db.Timestamptz(3)
-  revokedAt    DateTime? @db.Timestamptz(3)
+  expiresAt  DateTime  @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  consumedAt DateTime? @db.Timestamptz(3)
+  revokedAt  DateTime? @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([familyId])
   @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — user knowledge base
+// ---------------------------------------------------------------------------
+
+enum SkillCategory {
+  PROGRAMMING_LANGUAGE
+  FRAMEWORK
+  LIBRARY
+  DATABASE
+  MACHINE_LEARNING
+  MATHEMATICS
+  TOOL
+  SOFT_SKILL
+  OTHER
+}
+
+enum ProficiencyLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+  EXPERT
+}
+
+enum ProjectStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  ARCHIVED
+}
+
+enum ProjectVisibility {
+  PRIVATE
+  PUBLIC
+}
+
+enum ExperienceType {
+  INTERNSHIP
+  FULL_TIME
+  PART_TIME
+  RESEARCH
+  FREELANCE
+  VOLUNTEERING
+  OTHER
+}
+
+enum GradeType {
+  CGPA
+  GPA
+  PERCENTAGE
+}
+
+enum WorkMode {
+  ONSITE
+  HYBRID
+  REMOTE
+  FLEXIBLE
+}
+
+enum EngagementType {
+  INTERNSHIP
+  FULL_TIME
+  PART_TIME
+  RESEARCH
+  EITHER
+}
+
+enum CompanySize {
+  STARTUP
+  SMALL
+  MEDIUM
+  LARGE
+  ENTERPRISE
+}
+
+enum FundingStage {
+  BOOTSTRAPPED
+  PRE_SEED
+  SEED
+  SERIES_A
+  SERIES_B
+  SERIES_C_PLUS
+  PUBLIC
+  ANY
+}
+
+enum DocumentKind {
+  RESUME
+  PROJECT_DOCUMENTATION
+  CERTIFICATE
+  RESEARCH
+  OTHER
+}
+
+enum DocumentStatus {
+  UPLOADED
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+// One profile per user. Personal identity (name, email) stays on User; this row
+// holds the professional presentation fields.
+model UserProfile {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @db.Uuid
+  headline    String?  @db.VarChar(160)
+  bio         String?  @db.VarChar(4000)
+  phone       String?  @db.VarChar(40)
+  location    String?  @db.VarChar(120)
+  portfolioUrl String? @db.VarChar(500)
+  githubUrl    String? @db.VarChar(500)
+  linkedinUrl  String? @db.VarChar(500)
+  websiteUrl   String? @db.VarChar(500)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Education {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @db.Uuid
+  institution    String    @db.VarChar(200)
+  degree         String    @db.VarChar(160)
+  fieldOfStudy   String?   @db.VarChar(160)
+  specialization String?   @db.VarChar(160)
+  startDate      DateTime? @db.Date
+  endDate        DateTime? @db.Date
+  isCurrent      Boolean   @default(false)
+  gradeType      GradeType?
+  gradeValue     String?   @db.VarChar(40)
+  description    String?   @db.VarChar(4000)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, startDate])
+}
+
+model Skill {
+  id               String           @id @default(uuid()) @db.Uuid
+  userId           String           @db.Uuid
+  name             String           @db.VarChar(80)
+  // Lowercased copy of `name`, maintained by the skills module, so the unique
+  // index enforces case-insensitive uniqueness ("Node.js" vs "node.js").
+  nameNormalized   String           @db.VarChar(80)
+  category         SkillCategory    @default(OTHER)
+  level            ProficiencyLevel @default(INTERMEDIATE)
+  yearsOfExperience Int?            @db.SmallInt
+  description      String?          @db.VarChar(2000)
+  // Reserved for a later verification workflow; users cannot set it.
+  isVerified       Boolean          @default(false)
+  createdAt        DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime         @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, nameNormalized])
+  @@index([userId, category])
+}
+
+model Project {
+  id                 String            @id @default(uuid()) @db.Uuid
+  userId             String            @db.Uuid
+  name               String            @db.VarChar(160)
+  shortDescription   String?           @db.VarChar(300)
+  detailedDescription String?          @db.VarChar(8000)
+  problemStatement   String?           @db.VarChar(4000)
+  technicalApproach  String?           @db.VarChar(4000)
+  repositoryUrl      String?           @db.VarChar(500)
+  demoUrl            String?           @db.VarChar(500)
+  startDate          DateTime?         @db.Date
+  endDate            DateTime?         @db.Date
+  role               String?           @db.VarChar(160)
+  measurableResults  String?           @db.VarChar(4000)
+  status             ProjectStatus     @default(PLANNED)
+  visibility         ProjectVisibility @default(PRIVATE)
+  createdAt          DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime          @updatedAt @db.Timestamptz(3)
+
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  technologies ProjectTechnology[]
+  achievements ProjectAchievement[]
+  contributions ProjectContribution[]
+  githubRepository GitHubRepository?
+
+  @@index([userId, status])
+  @@index([userId, updatedAt])
+}
+
+model ProjectTechnology {
+  id        String   @id @default(uuid()) @db.Uuid
+  projectId String   @db.Uuid
+  name      String   @db.VarChar(80)
+  category  SkillCategory @default(OTHER)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+// User-stated, factual achievement. Kept separate from any generated prose so
+// an AI layer can never overwrite what the user actually reported.
+model ProjectAchievement {
+  id        String   @id @default(uuid()) @db.Uuid
+  projectId String   @db.Uuid
+  title     String   @db.VarChar(200)
+  description String? @db.VarChar(2000)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model ProjectContribution {
+  id          String   @id @default(uuid()) @db.Uuid
+  projectId   String   @db.Uuid
+  description String   @db.VarChar(2000)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+}
+
+model Experience {
+  id              String         @id @default(uuid()) @db.Uuid
+  userId          String         @db.Uuid
+  organization    String         @db.VarChar(200)
+  position        String         @db.VarChar(160)
+  type            ExperienceType @default(OTHER)
+  location        String?        @db.VarChar(120)
+  startDate       DateTime?      @db.Date
+  endDate         DateTime?      @db.Date
+  isCurrent       Boolean        @default(false)
+  description     String?        @db.VarChar(4000)
+  responsibilities String[]      @default([])
+  achievements    String[]       @default([])
+  technologies    String[]       @default([])
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, startDate])
+}
+
+model Achievement {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @db.Uuid
+  title               String    @db.VarChar(200)
+  description         String?   @db.VarChar(4000)
+  issuingOrganization String?   @db.VarChar(200)
+  achievedOn          DateTime? @db.Date
+  url                 String?   @db.VarChar(500)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, achievedOn])
+}
+
+model Certification {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @db.Uuid
+  name                String    @db.VarChar(200)
+  issuingOrganization String    @db.VarChar(200)
+  issueDate           DateTime? @db.Date
+  expiryDate          DateTime? @db.Date
+  credentialId        String?   @db.VarChar(200)
+  credentialUrl       String?   @db.VarChar(500)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, issueDate])
+}
+
+model Publication {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  title      String    @db.VarChar(300)
+  abstract   String?   @db.VarChar(8000)
+  venue      String?   @db.VarChar(300)
+  publishedOn DateTime? @db.Date
+  doiOrUrl   String?   @db.VarChar(500)
+  authors    PublicationAuthor[]
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, publishedOn])
+}
+
+model PublicationAuthor {
+  id            String @id @default(uuid()) @db.Uuid
+  publicationId String @db.Uuid
+  name          String @db.VarChar(200)
+  position      Int    @default(0)
+
+  publication Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@index([publicationId])
+}
+
+model CareerPreference {
+  id                  String         @id @default(uuid()) @db.Uuid
+  userId              String         @unique @db.Uuid
+  interestedDomains   String[]       @default([])
+  desiredRoles        String[]       @default([])
+  engagementType      EngagementType @default(EITHER)
+  preferredLocations  String[]       @default([])
+  workMode            WorkMode       @default(FLEXIBLE)
+  // Stored in the user's own currency; the currency is recorded alongside.
+  minimumCompensation Int?
+  currency            String?        @db.VarChar(3)
+  companySize         CompanySize    @default(SMALL)
+  fundingStage        FundingStage   @default(ANY)
+  preferredTechnologies String[]     @default([])
+  createdAt           DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime       @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Document {
+  id             String         @id @default(uuid()) @db.Uuid
+  userId         String         @db.Uuid
+  kind           DocumentKind   @default(OTHER)
+  originalName   String         @db.VarChar(255)
+  // Opaque storage key. The absolute path is never stored or returned.
+  storageKey     String         @unique @db.VarChar(255)
+  mimeType       String         @db.VarChar(120)
+  sizeBytes      Int
+  status         DocumentStatus @default(UPLOADED)
+  // Extracted text is stored separately from the file and is never a source of
+  // verified profile facts until the user explicitly copies it over.
+  extractedText  String?
+  extractionError String?       @db.VarChar(500)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model GitHubRepository {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  // GitHub's numeric repository id keeps re-imports idempotent per user.
+  repoId      BigInt
+  name        String   @db.VarChar(200)
+  fullName    String   @db.VarChar(300)
+  description String?  @db.VarChar(1000)
+  htmlUrl     String   @db.VarChar(500)
+  languages   String[] @default([])
+  topics      String[] @default([])
+  stars       Int      @default(0)
+  forks       Int      @default(0)
+  pushedAt    DateTime? @db.Timestamptz(3)
+  readme      String?
+  // Facts above come from GitHub. These below are user-confirmed and are the
+  // only fields treated as evidence of the user's own work.
+  userRole        String? @db.VarChar(160)
+  contributions   String? @db.VarChar(4000)
+  userConfirmedAt DateTime? @db.Timestamptz(3)
+  // Optional link to a project the user created from this repository. Only one
+  // GitHub repository can back a given project.
+  projectId       String? @db.Uuid @unique
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, repoId])
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — AI gateway settings and user-scoped retrieval index
+// ---------------------------------------------------------------------------
+
+enum AIProviderMode {
+  LOCAL
+  CLOUD
+  AUTO
+}
+
+// Per-user AI consent. Defaults keep everything local: cloud processing must be
+// turned on explicitly, and a fallback to cloud is a separate opt-in.
+// API keys are never stored here; they are server-side environment variables.
+model AIUserSettings {
+  id                   String         @id @default(uuid()) @db.Uuid
+  userId               String         @unique @db.Uuid
+  preferredProvider    AIProviderMode @default(LOCAL)
+  allowCloudProcessing Boolean        @default(false)
+  allowCloudFallback   Boolean        @default(false)
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum IndexStatus {
+  IDLE
+  INDEXING
+  READY
+  FAILED
+}
+
+// One row per user describing the state of their retrieval index.
+model KnowledgeIndexState {
+  id                  String      @id @default(uuid()) @db.Uuid
+  userId              String      @unique @db.Uuid
+  status              IndexStatus @default(IDLE)
+  lastIndexedAt       DateTime?   @db.Timestamptz(3)
+  // Set when a source changes after the last successful index.
+  staleSince          DateTime?   @db.Timestamptz(3)
+  sourceCount         Int         @default(0)
+  chunkCount          Int         @default(0)
+  embeddingProvider   String?     @db.VarChar(40)
+  embeddingModel      String?     @db.VarChar(120)
+  embeddingDimensions Int?
+  lastErrorCode       String?     @db.VarChar(60)
+  lastErrorMessage    String?     @db.VarChar(300)
+  createdAt           DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime    @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// A chunk of one source record, with its vector. The `embedding` column is an
+// `Unsupported` type because Prisma does not model pgvector natively; it is
+// created by a hand-written migration and read/written with parameterised raw
+// SQL only. The application participates in no `SELECT *` on this table.
+model KnowledgeChunk {
+  id                  String   @id @default(uuid()) @db.Uuid
+  userId              String   @db.Uuid
+  sourceType          String   @db.VarChar(40)
+  sourceId            String   @db.Uuid
+  chunkIndex          Int
+  title               String   @db.VarChar(300)
+  content             String
+  // SHA-256 of (sourceType, sourceId, chunk content) for change detection.
+  contentHash         String   @db.VarChar(64)
+  embedding           Unsupported("vector(768)")?
+  embeddingProvider   String   @db.VarChar(40)
+  embeddingModel      String   @db.VarChar(120)
+  embeddingDimensions Int
+  // Provenance shown in citations: user-entered vs imported, and confirmation.
+  metadata            Json     @default("{}")
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceType, sourceId, chunkIndex])
+  @@index([userId])
+  @@index([userId, sourceType, sourceId])
 }

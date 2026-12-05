@@ -1,12 +1,12 @@
 # CareerPilot AI
 
-CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication and a protected account endpoint.
+CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers.
 
 ## Current scope
 
-**Implemented:** backend foundation and authentication — registration, login, short-lived access JWTs, rotating HTTP-only refresh-token cookies, logout, rate limiting, and `GET /api/users/me`.
+**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), and the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)).
 
-**Not implemented yet:** frontend functionality, AI/LLMs, RAG, profiles and the knowledge base, job or startup discovery, matching, resume generation, email, Redis, or queue workers. The client directory is only a placeholder. PostgreSQL is the only required container; Node runs directly on the host.
+**Not implemented yet:** frontend functionality, job or startup discovery, matching, resume generation, email, Redis, or queue workers. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
 
 ## Prerequisites
 
@@ -23,19 +23,32 @@ careerpilot-ai/
 ├── client/                     # placeholder for the future React + Vite app
 ├── server/
 │   ├── prisma/
-│   │   ├── schema.prisma       # User and RefreshToken models
-│   │   └── migrations/         # pgvector, then authentication models
+│   │   ├── schema.prisma       # auth, knowledge base and AI models
+│   │   └── migrations/         # pgvector → auth → knowledge base → AI
 │   ├── src/
 │   │   ├── config/env.js       # Zod-validated environment loader
 │   │   ├── middleware/         # validation, auth, Origin check, error handling
-│   │   ├── modules/auth/       # password, tokens, service, controller, routes, limits
-│   │   ├── modules/users/      # GET /api/users/me
+│   │   ├── modules/
+│   │   │   ├── auth/           # password, tokens, service, controller, routes, limits
+│   │   │   ├── users/          # GET /api/users/me
+│   │   │   ├── profiles/ education/ skills/ projects/ experience/
+│   │   │   ├── achievements/ certifications/ publications/ preferences/
+│   │   │   ├── documents/      # upload, storage, text extraction
+│   │   │   ├── github/         # public repository import
+│   │   │   ├── shared/         # ownership-scoped repo/controller/router factories
+│   │   │   ├── ai/             # gateway, settings/consent, routes
+│   │   │   ├── rag/            # sources, chunking, indexing, retrieval, prompts
+│   │   │   └── knowledge-base.js
+│   │   ├── providers/
+│   │   │   ├── storage/        # StorageProvider + LocalStorageProvider
+│   │   │   └── ai/             # provider interfaces, ollama/, gemini/
 │   │   ├── routes/health.js    # /api/health and /api/ready
-│   │   ├── utils/              # logger, HttpError, safe-user mapper
+│   │   ├── utils/              # logger, HttpError, safe-user, profile completion
 │   │   ├── app.js              # builds and exports the Express app
 │   │   └── server.js           # process startup and graceful shutdown
 │   ├── tests/
-│   │   ├── unit/               # no database needed (fake Prisma)
+│   │   ├── unit/               # no database needed (in-memory Prisma fakes)
+│   │   │   └── fixtures/       # generated PDF/DOCX samples
 │   │   └── integration/        # needs the Compose database
 │   ├── package.json
 │   └── .env.example
@@ -79,7 +92,7 @@ Apply the checked-in migrations to the local database:
 npm run db:deploy
 ```
 
-Two migrations run: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`) and the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`). The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
+Four migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, and the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index). The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
 
 Start the API in development mode:
 
@@ -136,7 +149,7 @@ cd server
 npm test
 ```
 
-For real PostgreSQL integration checks (readiness, registration, duplicate conflict, login, refresh rotation and replay, logout, `/api/users/me`, rate limiting), start Compose, ensure `server/.env` has `DATABASE_URL`, `ACCESS_TOKEN_SECRET` and `CORS_ORIGINS`, apply the migrations, then run:
+For real PostgreSQL integration checks (readiness, registration, duplicate conflict, login, refresh rotation and replay, logout, `/api/users/me`, rate limiting, and every knowledge-base module including document storage and cascade deletion), start Compose, ensure `server/.env` has `DATABASE_URL`, `ACCESS_TOKEN_SECRET` and `CORS_ORIGINS`, apply the migrations, then run:
 
 ```bash
 cd server
@@ -185,6 +198,27 @@ docker compose down -v
 | `ACCESS_TOKEN_AUDIENCE` | No | JWT `aud` claim; defaults to `careerpilot-client` |
 | `ACCESS_TOKEN_TTL_SECONDS` | No | 60–3600; defaults to `900` (15 minutes) |
 | `REFRESH_TOKEN_TTL_DAYS` | No | 1–90; defaults to `30` |
+| `STORAGE_ROOT` | No | Upload directory; defaults to `./storage` (relative to `server/`) |
+| `GITHUB_TOKEN` | No | Optional; raises GitHub's anonymous rate limit, no scopes needed |
+| `OLLAMA_BASE_URL` | No | Default `http://127.0.0.1:11434` |
+| `OLLAMA_CHAT_MODEL` | No | Local generation model; default `qwen25-coder-3b:latest` |
+| `OLLAMA_EMBED_MODEL` | No | Local embedding model; default `nomic-embed-text:v1.5` |
+| `OLLAMA_TIMEOUT_MS` | No | 1000–600000; default `120000` |
+| `OLLAMA_KEEP_ALIVE` | No | Model residency; default `5m` |
+| `OLLAMA_EMBED_BATCH_SIZE` | No | 1–64; default `8` |
+| `AI_LOCAL_CONCURRENCY` | No | 1–4; default `1` (4 GB VRAM) |
+| `AI_CLOUD_ENABLED` | No | Default `false`; needs `GEMINI_API_KEY` |
+| `GEMINI_API_KEY` | No | Required only for cloud generation |
+| `GEMINI_MODEL` | No | Default `gemini-2.5-flash` |
+| `GEMINI_TIMEOUT_MS` | No | 1000–600000; default `60000` |
+| `AI_DEFAULT_PROVIDER` | No | `local` (default), `cloud`, `auto` |
+| `AI_FALLBACK_ENABLED` | No | Default `false` |
+| `EMBEDDING_DIMENSIONS` | No | 64–4096; default `768`; must match the model |
+| `RAG_CHUNK_SIZE` | No | 100–8000 chars; default `1500` |
+| `RAG_CHUNK_OVERLAP` | No | 0–2000; default `200` |
+| `RAG_TOP_K` | No | 1–20; default `5` |
+| `RAG_MIN_SIMILARITY` | No | 0–1; default `0` |
+| `RAG_MAX_CONTEXT_CHARS` | No | 1000–100000; default `12000` |
 
 Invalid configuration stops the process with exit code 1 and a message naming the failing setting (never echoing the value). CORS is credentialed but only for exact allowlisted origins and never a wildcard. Request logs include the method, path without query string, request ID, and response status only; request bodies, cookies, authorization headers, and query values are not logged. Production error responses contain no stack traces or internal error details.
 
@@ -242,6 +276,207 @@ curl -i -b cookies.txt -c cookies.txt -X POST -H 'Origin: http://localhost:5173'
 - **CORS/CSRF:** credentialed CORS with an exact origin allowlist; cookie routes additionally check `Origin`. In production a missing `Origin` on those routes is rejected. Frontend and API should be served same-site; moving to cross-site cookies (`SameSite=None`) requires `Secure` and a documented deployment review.
 - **Rate limits:** login 10 per 15 minutes, registration 5 per hour, refresh 60 per minute, per IP, returning `429 RATE_LIMITED`. Counters are in memory, so they are per-instance; a shared Redis store is required before running more than one API instance.
 - **Deferred to later phases:** email verification, password reset, OAuth login, frontend auth UI and account deletion.
+
+## Knowledge base
+
+Every route below requires `Authorization: Bearer <access-token>` and only ever touches the authenticated user's own rows. A record id belonging to another account returns `404`, never `403`, so ids cannot be probed.
+
+| Area | Routes |
+| --- | --- |
+| Profile (1:1) | `GET /api/profile`, `PUT /api/profile`, `GET /api/profile/completion` |
+| Education | `GET/POST /api/education`, `GET/PATCH/DELETE /api/education/:id` |
+| Skills | `GET/POST /api/skills`, `GET/PATCH/DELETE /api/skills/:id` |
+| Projects | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id` |
+| Experience | `GET/POST /api/experience`, `GET/PATCH/DELETE /api/experience/:id` |
+| Achievements | `GET/POST /api/achievements`, `GET/PATCH/DELETE /api/achievements/:id` |
+| Certifications | `GET/POST /api/certifications`, `GET/PATCH/DELETE /api/certifications/:id` |
+| Publications | `GET/POST /api/publications`, `GET/PATCH/DELETE /api/publications/:id` |
+| Career preferences (1:1) | `GET /api/preferences`, `PUT /api/preferences` |
+| Documents | `GET/POST /api/documents`, `GET /api/documents/:id`, `GET /api/documents/:id/download`, `DELETE /api/documents/:id` |
+| GitHub | `GET /api/github/repos?username=`, `POST /api/github/import`, `GET /api/github/imported`, `GET/PATCH/DELETE /api/github/imported/:id` |
+
+Response envelopes match the rest of the API. Collections return `{success:true,data:[...]}`; projects also paginate as `{success:true,items:[...],pagination:{page,pageSize,total,totalPages,hasNextPage}}` with filters `status`, `visibility`, `search`, `page`, `pageSize`. Deletes return `204`.
+
+**Models:** `UserProfile`, `Education`, `Skill`, `Project` (+ `ProjectTechnology`, `ProjectAchievement`, `ProjectContribution`), `Experience`, `Achievement`, `Certification`, `Publication` (+ `PublicationAuthor`), `CareerPreference`, `Document`, `GitHubRepository`. All carry `userId` with `onDelete: Cascade`, so deleting an account removes its entire knowledge base.
+
+**Ownership and safety rules**
+
+- Query scoping lives in one factory (`modules/shared/owned-resource.repository.js`); each module just configures a model.
+- Zod strips unknown keys, so `id`, `userId`, timestamps and `isVerified` are never client-settable.
+- URLs accept **http/https only** — `javascript:` and `data:` are rejected.
+- Cross-field rules (end ≥ start, ongoing records have no end date, compensation needs a currency) apply to merged PATCH payloads, not just to the fields sent.
+
+**Project facts vs generated prose.** Achievements and contributions are stored as the user's own rows. Imported GitHub metadata is stored separately from the user-confirmed `userRole`/`contributions`, so a later AI layer can read facts without being able to overwrite what the user reported.
+
+### Documents
+
+Uploads are `multipart/form-data` with a single `file` field and an optional `kind` (`RESUME`, `PROJECT_DOCUMENTATION`, `CERTIFICATE`, `RESEARCH`, `OTHER`).
+
+- Accepted: **PDF** and **DOCX**, up to **10 MB**. Extension, declared MIME type *and* magic bytes must all agree.
+- Stored under `STORAGE_ROOT` (default `server/storage`, git-ignored) with a random UUID filename; the original name is only metadata. Nothing is served statically.
+- Text is extracted inline for PDF (`pdfjs-dist`) and DOCX (`mammoth`) and stored in `Document.extractedText`, separate from the file. Failures set `status: FAILED` with a generic reason instead of throwing.
+- Downloads stream through the authenticated route with `Content-Disposition: attachment` and `Cache-Control: private, no-store`.
+- Storage is behind a provider interface (`StorageProvider`), so an S3-compatible backend can replace `LocalStorageProvider` without changing routes, services or the database.
+
+Extraction produces raw text only. It does **not** write anything into structured profile records — Phase 3 has no AI parsing, and keeping extracted text separate is what allows a later review-and-approve workflow.
+
+### GitHub import
+
+Public repositories only, via the public REST API; no user tokens or OAuth scopes are involved.
+
+- `GET /api/github/repos?username=` lists public repositories, each flagged `verified: false`.
+- `POST /api/github/import` accepts `owner/repo` or a `github.com` URL and stores languages, topics, stars, forks and README.
+- Responses are cached in memory for 10 minutes; every request times out after 8 s.
+- Rate limits from GitHub surface as `429 GITHUB_RATE_LIMITED`; outages as `502 GITHUB_UNAVAILABLE`. An optional `GITHUB_TOKEN` raises the anonymous limit but is never required.
+- Repository facts alone are not treated as evidence of the user's contribution. The user confirms role and contributions via `PATCH /api/github/imported/:id`.
+
+### Profile completion
+
+`GET /api/profile/completion` returns a deterministic, weighted score and the section breakdown:
+
+| Section | Weight | Complete when |
+| --- | --- | --- |
+| Personal Information | 20 | headline and location set |
+| Education | 10 | ≥ 1 record |
+| Skills | 15 | ≥ 3 skills |
+| Projects | 20 | ≥ 1 project |
+| Experience | 15 | ≥ 1 record |
+| Career Preferences | 10 | ≥ 1 desired role and ≥ 1 preferred technology |
+| Resume | 10 | ≥ 1 document of kind `RESUME` |
+
+Weights live in `server/src/utils/profile-completion.js`. No LLM is involved.
+
+### Try it
+
+```bash
+# With $ACCESS_TOKEN from the login response
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/api/profile/completion
+
+curl -i -X POST http://localhost:3000/api/education \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"institution":"IIT Delhi","degree":"B.Tech","startDate":"2020-08-01"}'
+
+curl -i -X POST http://localhost:3000/api/documents \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -F 'kind=RESUME' -F 'file=@resume.pdf'
+```
+
+## AI gateway and retrieval (RAG)
+
+Phase 4 adds a provider-neutral AI layer and a user-scoped retrieval index. Nothing else in the backend imports Ollama or Gemini directly.
+
+```
+Express route → AI service → provider selector → provider adapter
+                    ↑                                  ↓
+            AIUserSettings (consent)        Ollama (local) / Gemini (cloud)
+```
+
+### Providers
+
+| Concern | Interface | Implementations |
+| --- | --- | --- |
+| Text generation | `GenerationProvider` (`generateText`, `generateStructured`, `health`) | `OllamaGenerationProvider`, `GeminiGenerationProvider` |
+| Embeddings | `EmbeddingProvider` (`embedDocuments`, `embedQuery`, `getDimensions`) | `OllamaEmbeddingProvider` |
+
+Generation and embeddings are separate interfaces on purpose: a provider can implement one without the other. Every adapter translates its failures into the same `AIError` codes (`AI_PROVIDER_UNAVAILABLE`, `AI_TIMEOUT`, `AI_MODEL_NOT_FOUND`, `AI_RATE_LIMITED`, `AI_EMBEDDING_*`), so routes return one consistent envelope.
+
+**The API starts without any AI provider.** If Ollama is not running, AI endpoints return `503` with a specific code and every other endpoint is unaffected.
+
+### Local setup (Ollama)
+
+Your installed chat models are used directly; the only additional model needed is an embedding model.
+
+```bash
+# One-time: an embedding model is required for retrieval (768 dimensions).
+ollama pull nomic-embed-text:v1.5
+```
+
+If your Ollama daemon was started without embedding support it returns
+`501 This server does not support embeddings`. Restart it with embeddings enabled, for example:
+
+```bash
+OLLAMA_EMBEDDINGS=1 ollama serve
+```
+
+Point the API at any chat model you have:
+
+```dotenv
+OLLAMA_CHAT_MODEL=qwen25-coder-3b:latest
+OLLAMA_EMBED_MODEL=nomic-embed-text:v1.5
+```
+
+Verify the daemon:
+
+```bash
+curl -s http://127.0.0.1:11434/api/tags
+curl -s http://127.0.0.1:11434/api/embed \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"nomic-embed-text:v1.5","input":"computer vision with PyTorch"}'
+```
+
+The response must contain a 768-element `embeddings[0]` array. A different length means `EMBEDDING_DIMENSIONS` and the model disagree, and indexing will refuse to run.
+
+**Hardware note.** `AI_LOCAL_CONCURRENCY` defaults to **1** and embeddings are batched at 8 by default: a 4 GB GPU holds one 3–4B model at a time, so parallel generation adds latency and memory pressure without throughput.
+
+### Cloud provider (Gemini)
+
+Cloud generation is disabled by default and requires **two** independent switches:
+
+1. The operator sets `AI_CLOUD_ENABLED=true` and `GEMINI_API_KEY`.
+2. Each user opts in via `PATCH /api/ai/settings` with `allowCloudProcessing: true`.
+
+A fallback to cloud additionally requires `allowCloudFallback`. Without the user's consent the gateway never constructs a cloud request, so private knowledge-base content cannot leave the machine silently. API keys are read from the environment only and never stored in the database.
+
+### Endpoints
+
+All require `Authorization: Bearer <access-token>`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/ai/settings` | The caller's provider preference and consent flags |
+| PATCH | `/api/ai/settings` | Update preference/consent (validated, own account only) |
+| GET | `/api/ai/providers/status` | Provider names, availability and capabilities (never keys) |
+| POST | `/api/knowledge/index` | Rebuild the caller's index from their knowledge base |
+| GET | `/api/knowledge/status` | `IDLE` / `INDEXING` / `READY` / `FAILED`, chunk counts, staleness |
+| POST | `/api/knowledge/search` | Semantic search: `{ "query": "...", "topK": 5 }` |
+| POST | `/api/knowledge/ask` | Grounded answer with citations: `{ "question": "..." }` |
+
+`ask` returns:
+
+```json
+{
+  "answer": "Your strongest relevant project is MedicalPatchNet [S1].",
+  "citations": [{ "sourceType": "PROJECT", "sourceId": "…", "title": "MedicalPatchNet", "verified": true }],
+  "insufficientContext": false,
+  "sourcesConsulted": 3,
+  "provider": "ollama"
+}
+```
+
+### Indexing
+
+Sources: profile, education, skills, projects, experience, achievements, certifications, publications, preferences, `PROCESSED` documents and imported GitHub repositories. Phone numbers, credentials, tokens, storage keys and filesystem paths are never indexed.
+
+- Chunking is character-based with sentence-aware boundaries (`RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP`).
+- Each chunk stores a SHA-256 `contentHash`; re-running with unchanged content performs **no writes**.
+- A rebuild writes nothing until every embedding succeeds, so **a failed run leaves the previous index searchable**.
+- Concurrent runs for one user are refused (`409`).
+- `Document` text is indexed only when extraction `status` is `PROCESSED`, and citations from it are marked `verified: false`.
+
+### Retrieval and answering
+
+`KnowledgeChunk` stores a `vector(768)` column created by a hand-written migration (Prisma has no native pgvector type) with an HNSW cosine index. All vector queries are parameterised raw SQL in `modules/rag/retrieval/vector.repository.js`, and **the `userId` filter is part of the SQL** — chunks are never fetched and then filtered in JavaScript.
+
+Answering: retrieve → label sources `S1..Sn` → generate with a prompt that forbids invention and marks documents as untrusted data → validate with Zod → map `S1..Sn` back to real records. A label the model invents maps to nothing; an answer with no valid citation is reported as unsupported. When retrieval finds nothing, the API says so instead of asking the model.
+
+### Try it
+
+```bash
+curl -i -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/api/ai/providers/status
+curl -i -X POST -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/api/knowledge/index
+curl -i -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"question":"Which of my projects suit a computer vision internship?"}' \
+  http://localhost:3000/api/knowledge/ask
+```
 
 ## Troubleshooting
 

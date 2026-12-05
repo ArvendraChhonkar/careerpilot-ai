@@ -54,42 +54,64 @@ Use this file as the project-wide delivery checklist. Mark an item `[x]` only wh
 
 ## 3. User Profile and Knowledge Base — Phase 3
 
-- [ ] Personal profile CRUD
-- [ ] Education CRUD
-- [ ] Skills CRUD and categorization
-- [ ] Experience CRUD
-- [ ] Projects CRUD
-- [ ] Achievements and certifications CRUD
-- [ ] Career preferences CRUD
-- [ ] Public links (GitHub, portfolio, LinkedIn, etc.)
-- [ ] Resume/document upload with file type and size checks
-- [ ] Document text extraction
+- [x] Personal profile CRUD
+- [x] Education CRUD
+- [x] Skills CRUD and categorization
+- [x] Experience CRUD
+- [x] Projects CRUD
+- [x] Achievements and certifications CRUD
+- [x] Career preferences CRUD
+- [x] Public links (GitHub, portfolio, LinkedIn, etc.)
+- [x] Resume/document upload with file type and size checks
+- [x] Document text extraction
 - [ ] Extracted information preview and approval workflow
-- [ ] Provenance and user-confirmed status for facts
-- [ ] GitHub repository import (optional first increment)
+- [x] Provenance and user-confirmed status for facts
+- [x] GitHub repository import (optional first increment)
 - [ ] User data export and deletion path
+
+**Phase 3 notes.** Profile, education, skills, projects (with technologies, achievements and
+contributions), experience, achievements, certifications, publications, career preferences,
+document upload/extraction/deletion and public GitHub import are implemented and tested.
+Extracted text is stored on the document record and surfaced to its owner; automated parsing into
+structured records, and the review/approve UI that will consume it, belong to later phases. Deleting
+an account currently cascades through the database (verified by integration test) but has no
+user-facing export or deletion endpoint yet.
 
 ## 4. AI Gateway and RAG — Phase 4
 
-- [ ] Provider-neutral text-generation interface
-- [ ] Local Ollama adapter
-- [ ] At least one cloud LLM adapter
-- [ ] Provider selection by environment/configuration
+- [x] Provider-neutral text-generation interface
+- [x] Local Ollama adapter
+- [x] At least one cloud LLM adapter
+- [x] Provider selection by environment/configuration
 - [ ] Per-task provider routing
-- [ ] Provider timeout and bounded retry policy
-- [ ] Local inference concurrency limit
-- [ ] Structured JSON generation
-- [ ] Zod validation of generated output
-- [ ] Separate embedding-provider interface
+- [x] Provider timeout and bounded retry policy
+- [x] Local inference concurrency limit
+- [x] Structured JSON generation
+- [x] Zod validation of generated output
+- [x] Separate embedding-provider interface
 - [ ] Local embedding model selected and documented
-- [ ] pgvector extension enabled
-- [ ] Knowledge chunking pipeline
-- [ ] User-scoped vector retrieval
-- [ ] Retrieval results include source/document references
-- [ ] Retrieval tests prove user isolation
-- [ ] Prompt templates are versioned and testable
-- [ ] AI usage/latency logging avoids secret and unnecessary PII exposure
-- [ ] Cloud data-sharing behavior documented to users
+- [x] pgvector extension enabled
+- [x] Knowledge chunking pipeline
+- [x] User-scoped vector retrieval
+- [x] Retrieval results include source/document references
+- [x] Retrieval tests prove user isolation
+- [x] Prompt templates are versioned and testable
+- [x] AI usage/latency logging avoids secret and unnecessary PII exposure
+- [x] Cloud data-sharing behavior documented to users
+
+**Phase 4 notes.** The gateway, both adapters, structured output with Zod validation,
+chunking, indexing, user-scoped pgvector retrieval and cited RAG answering are implemented and
+tested. Two items remain open deliberately:
+
+- *Local embedding model selected and documented*: `nomic-embed-text:v1.5` is configured and
+  documented, but no embedding model is installed on the development machine's Ollama daemon
+  (the installed snap build also refuses embeddings), so retrieval has not been exercised against
+  a real embedding model. Vector storage, cosine ranking and user isolation were verified against
+  a real PostgreSQL/pgvector database using deterministic test embeddings.
+- *Per-task provider routing*: the gateway accepts a `task` label for logging and calls
+  `generateText`/`generateStructured` per feature, but provider selection is still per-user
+  preference rather than per-task overrides.
+
 
 ## 5. Startup and Funding Discovery — Phase 5A
 

@@ -60,6 +60,32 @@ export function createApp({ config, logger, checkDatabase, auth }) {
       requireAllowedOrigin,
     }));
     app.use('/api/users', auth.usersRouter({ authenticate }));
+
+    if (auth.knowledgeBase) {
+      // Every knowledge-base router applies `authenticate` itself, so the whole
+      // area is private even if a future route is added without extra wiring.
+      const kb = auth.knowledgeBase;
+      const limiters = kb.limiters ?? {};
+      const deps = { authenticate };
+      app.use('/api/profile', kb.profiles.router(deps));
+      app.use('/api/education', kb.education.router(deps));
+      app.use('/api/skills', kb.skills.router(deps));
+      app.use('/api/projects', kb.projects.router(deps));
+      app.use('/api/experience', kb.experience.router(deps));
+      app.use('/api/achievements', kb.achievements.router(deps));
+      app.use('/api/certifications', kb.certifications.router(deps));
+      app.use('/api/publications', kb.publications.router(deps));
+      app.use('/api/preferences', kb.preferences.router(deps));
+      app.use('/api/documents', kb.documents.router({ ...deps, uploadLimiter: limiters.documents }));
+      app.use('/api/github', kb.github.router({ ...deps, githubLimiter: limiters.github }));
+    }
+
+    if (auth.ai) {
+      // Both routers authenticate internally; AI routes are additionally
+      // rate-limited because generation and embedding are expensive.
+      app.use('/api/ai', auth.ai.router({ authenticate }));
+      app.use('/api/knowledge', auth.ai.knowledgeRouter({ authenticate }));
+    }
   }
 
   app.use(notFoundHandler);

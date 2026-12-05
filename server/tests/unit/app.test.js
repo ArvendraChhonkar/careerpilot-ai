@@ -130,6 +130,23 @@ test('malformed JSON is rejected without echoing parser details', async () => {
   assert.equal(response.body.error.message, 'The request body is not valid JSON.');
 });
 
+test('a controlled 4xx error keeps its status code through the error middleware', () => {
+  const handler = createErrorHandler({ logger, environment: 'production' });
+  let statusCode;
+  let body;
+  const res = {
+    status(value) { statusCode = value; return this; },
+    json(value) { body = value; return this; },
+  };
+
+  const error = new HttpError(403, 'ORIGIN_NOT_ALLOWED', 'Nope.');
+  assert.equal(error.statusCode, 403, 'statusCode is set on the instance');
+  handler(error, { id: 'test-request' }, res, () => {});
+
+  assert.equal(statusCode, 403);
+  assert.equal(body.error.code, 'ORIGIN_NOT_ALLOWED');
+});
+
 test('development errors include diagnostic stacks but still use the standard shape', async () => {
   const handler = createErrorHandler({ logger, environment: 'development' });
   const error = new Error('failure');

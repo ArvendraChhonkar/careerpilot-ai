@@ -41,13 +41,37 @@ export function createErrorHandler({ logger, environment = 'development' } = {})
     // body-parser stores its error kind in `type`; not all such errors are SyntaxErrors.
     const parserErrorType = typeof error.type === 'string' ? error.type : undefined;
 
+    // Codes the application authors deliberately and that are safe to return
+    // even with a 5xx status: an unavailable dependency is not an internal bug,
+    // and the client needs to distinguish it (e.g. to show "try later").
+    const SAFE_5XX_CODES = new Set([
+      'AI_PROVIDER_UNAVAILABLE',
+      'AI_PROVIDER_NOT_CONFIGURED',
+      'AI_TIMEOUT',
+      'AI_MODEL_NOT_FOUND',
+      'AI_EMBEDDING_UNAVAILABLE',
+      'AI_EMBEDDING_DIMENSION_MISMATCH',
+      'AI_EMBEDDING_INVALID',
+      'AI_INVALID_RESPONSE',
+      'AI_INVALID_STRUCTURED_OUTPUT',
+      'AI_RATE_LIMITED',
+      'SERVICE_UNAVAILABLE',
+      'GITHUB_UNAVAILABLE',
+    ]);
+
     let code = 'INTERNAL_SERVER_ERROR';
     let message = 'An unexpected error occurred.';
-    if (!isServerError) {
-      if (isHttpError) {
+    if (isHttpError) {
+      if (!isServerError) {
         code = error.code;
         message = error.message;
-      } else if (parserErrorType) {
+      } else if (statusCode === 502 || statusCode === 504 || SAFE_5XX_CODES.has(error.code)) {
+        // Dependency failures keep their code; the message stays generic so no
+        // internal detail can leak through this path.
+        code = error.code;
+      }
+    } else if (!isServerError) {
+      if (parserErrorType) {
         code = parserErrorType === 'entity.too.large' ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST';
         message = CLIENT_ERROR_MESSAGES[parserErrorType] ?? 'The request could not be processed.';
       } else {

@@ -38,6 +38,51 @@ const envSchema = z.object({
     .pipe(z.number().int().min(60).max(3600)),
   REFRESH_TOKEN_TTL_DAYS: z.string().regex(/^\d+$/).default('30').transform(Number)
     .pipe(z.number().int().min(1).max(90)),
+  // Where uploaded documents live. Relative paths resolve from the server's
+  // working directory; the directory is created on first upload.
+  STORAGE_ROOT: z.string().min(1).default('./storage'),
+  // Optional: raises GitHub's anonymous rate limit. Never required.
+  GITHUB_TOKEN: z.string().min(1).optional(),
+
+  // --- AI gateway ---
+  // None of these are required: the API starts without any AI provider and
+  // returns a clear 503 from AI endpoints instead.
+  OLLAMA_BASE_URL: z.string().url().default('http://127.0.0.1:11434'),
+  OLLAMA_CHAT_MODEL: z.string().min(1).default('qwen25-coder-3b:latest'),
+  OLLAMA_EMBED_MODEL: z.string().min(1).default('nomic-embed-text:v1.5'),
+  OLLAMA_TIMEOUT_MS: z.string().regex(/^\d+$/).default('120000').transform(Number)
+    .pipe(z.number().int().min(1000).max(600000)),
+  OLLAMA_KEEP_ALIVE: z.string().min(1).default('5m'),
+  OLLAMA_EMBED_BATCH_SIZE: z.string().regex(/^\d+$/).default('8').transform(Number)
+    .pipe(z.number().int().min(1).max(64)),
+  // Default 1: on a 4 GB GPU a second concurrent generation only adds latency.
+  AI_LOCAL_CONCURRENCY: z.string().regex(/^\d+$/).default('1').transform(Number)
+    .pipe(z.number().int().min(1).max(4)),
+
+  AI_CLOUD_ENABLED: booleanFromEnv,
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  GEMINI_MODEL: z.string().min(1).default('gemini-2.5-flash'),
+  GEMINI_TIMEOUT_MS: z.string().regex(/^\d+$/).default('60000').transform(Number)
+    .pipe(z.number().int().min(1000).max(600000)),
+
+  AI_DEFAULT_PROVIDER: z.enum(['local', 'cloud', 'auto']).default('local'),
+  AI_FALLBACK_ENABLED: booleanFromEnv,
+
+  // --- Retrieval ---
+  // Embedding size must match the installed embedding model. nomic-embed-text
+  // produces 768; a mismatch is rejected on the first embedding call.
+  EMBEDDING_DIMENSIONS: z.string().regex(/^\d+$/).default('768').transform(Number)
+    .pipe(z.number().int().min(64).max(4096)),
+  RAG_CHUNK_SIZE: z.string().regex(/^\d+$/).default('1500').transform(Number)
+    .pipe(z.number().int().min(100).max(8000)),
+  RAG_CHUNK_OVERLAP: z.string().regex(/^\d+$/).default('200').transform(Number)
+    .pipe(z.number().int().min(0).max(2000)),
+  RAG_TOP_K: z.string().regex(/^\d+$/).default('5').transform(Number)
+    .pipe(z.number().int().min(1).max(20)),
+  RAG_MIN_SIMILARITY: z.string().default('0').transform(Number)
+    .pipe(z.number().min(0).max(1)),
+  RAG_MAX_CONTEXT_CHARS: z.string().regex(/^\d+$/).default('12000').transform(Number)
+    .pipe(z.number().int().min(1000).max(100000)),
 });
 
 export class ConfigurationError extends Error {
@@ -68,5 +113,32 @@ export function parseConfig(source = process.env) {
       ttlSeconds: result.data.ACCESS_TOKEN_TTL_SECONDS,
     }),
     refreshTokenTtlDays: result.data.REFRESH_TOKEN_TTL_DAYS,
+    storageRoot: result.data.STORAGE_ROOT,
+    githubToken: result.data.GITHUB_TOKEN,
+    ai: Object.freeze({
+      ollama: Object.freeze({
+        baseUrl: result.data.OLLAMA_BASE_URL,
+        chatModel: result.data.OLLAMA_CHAT_MODEL,
+        embedModel: result.data.OLLAMA_EMBED_MODEL,
+        timeoutMs: result.data.OLLAMA_TIMEOUT_MS,
+        keepAlive: result.data.OLLAMA_KEEP_ALIVE,
+        embedBatchSize: result.data.OLLAMA_EMBED_BATCH_SIZE,
+        concurrency: result.data.AI_LOCAL_CONCURRENCY,
+      }),
+      cloudEnabled: result.data.AI_CLOUD_ENABLED,
+      geminiApiKey: result.data.GEMINI_API_KEY,
+      geminiModel: result.data.GEMINI_MODEL,
+      geminiTimeoutMs: result.data.GEMINI_TIMEOUT_MS,
+      defaultProvider: result.data.AI_DEFAULT_PROVIDER,
+      fallbackEnabled: result.data.AI_FALLBACK_ENABLED,
+      embeddingDimensions: result.data.EMBEDDING_DIMENSIONS,
+    }),
+    rag: Object.freeze({
+      chunkSize: result.data.RAG_CHUNK_SIZE,
+      chunkOverlap: result.data.RAG_CHUNK_OVERLAP,
+      topK: result.data.RAG_TOP_K,
+      minSimilarity: result.data.RAG_MIN_SIMILARITY,
+      maxContextChars: result.data.RAG_MAX_CONTEXT_CHARS,
+    }),
   });
 }

@@ -3,6 +3,11 @@ import { PrismaClient } from '@prisma/client';
 import { createApp } from './app.js';
 import { parseConfig } from './config/env.js';
 import { createAuthModule } from './modules/auth/index.js';
+import { createKnowledgeBaseModule } from './modules/knowledge-base.js';
+import { createAIModule } from './modules/ai/index.js';
+import { createKnowledgeRateLimiters } from './modules/shared/rate-limiters.js';
+import { createGitHubClient } from './modules/github/github-client.js';
+import { LocalStorageProvider } from './providers/storage/local-storage.js';
 import { createLogger } from './utils/logger.js';
 import { safeErrorDiagnostic } from './utils/error-diagnostics.js';
 
@@ -43,11 +48,24 @@ export async function main() {
   const config = parseConfig();
   const logger = createLogger({ level: config.logLevel });
   const prisma = new PrismaClient({ log: config.nodeEnv === 'development' ? ['warn', 'error'] : ['error'] });
+  const storage = new LocalStorageProvider({ rootDirectory: config.storageRoot });
+  const githubClient = createGitHubClient({ token: config.githubToken });
+
   const app = createApp({
     config,
     logger,
     checkDatabase: () => prisma.$queryRaw`SELECT 1`,
-    auth: createAuthModule({ prisma, config }),
+    auth: {
+      ...createAuthModule({ prisma, config }),
+      knowledgeBase: createKnowledgeBaseModule({
+        prisma,
+        storage,
+        githubClient,
+        rateLimiters: createKnowledgeRateLimiters(),
+        logger,
+      }),
+      ai: createAIModule({ prisma, config, logger }),
+    },
   });
   const lifecycle = createServerLifecycle({ app, prisma, port: config.port, logger });
 
