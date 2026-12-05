@@ -1,12 +1,12 @@
 # CareerPilot AI
 
-CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers. Phase 5 adds a startup and job discovery engine: funding RSS ingestion with source evidence, Greenhouse/Lever/Ashby job sync with freshness tracking, and a PostgreSQL-backed worker. Phase 6 adds deterministic, explainable job matching against each user's knowledge base.
+CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers. Phase 5 adds a startup and job discovery engine: funding RSS ingestion with source evidence, Greenhouse/Lever/Ashby job sync with freshness tracking, and a PostgreSQL-backed worker. Phase 6 adds deterministic, explainable job matching against each user's knowledge base. Phase 7 adds resume intelligence: AI-drafted, evidence-checked content rendered through a controlled LaTeX template and compiled to a private PDF.
 
 ## Current scope
 
-**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)), the startup/job discovery engine (see [Discovery engine](#discovery-engine-startups-and-jobs)), and job matching (see [Job matching engine](#job-matching-engine)).
+**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)), the startup/job discovery engine (see [Discovery engine](#discovery-engine-startups-and-jobs)), job matching (see [Job matching engine](#job-matching-engine)), and LaTeX resume generation (see [Resume generation](#resume-generation-latex)).
 
-**Not implemented yet:** frontend functionality, resume generation, contact discovery, email, and automatic applications. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
+**Not implemented yet:** frontend functionality, contact discovery, email, and automatic applications. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
 
 ## Prerequisites
 
@@ -38,6 +38,8 @@ careerpilot-ai/
 │   │   │   ├── shared/         # ownership-scoped repo/controller/router factories
 │   │   │   ├── ai/             # gateway, settings/consent, routes
 │   │   │   ├── discovery/      # runs, funding RSS, ATS adapters, SSRF-safe fetch, worker
+│   │   │   ├── matching/       # scoring, eligibility, retrieval, explanations
+│   │   │   ├── resumes/        # intelligence, rendering, compilation, templates, import
 │   │   │   ├── rag/            # sources, chunking, indexing, retrieval, prompts
 │   │   │   └── knowledge-base.js
 │   │   ├── providers/
@@ -94,7 +96,7 @@ Apply the checked-in migrations to the local database:
 npm run db:deploy
 ```
 
-Six migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index), the Phase 5 discovery tables, and the Phase 6 matching tables. The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
+Seven migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index), the Phase 5 discovery tables, the Phase 6 matching tables, and the Phase 7 resume tables. The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
 
 Start the API in development mode:
 
@@ -232,6 +234,11 @@ docker compose down -v
 | `DISCOVERY_DEFAULT_FUNDING_WINDOW_DAYS` | No | 1–365; default `90` |
 | `DISCOVERY_USER_AGENT` | No | Sent on every outbound fetch |
 | `FUNDING_FEED_URLS` | No | `name=url` pairs, comma separated; empty means no sources |
+| `RESUME_MAX_PROJECTS` | No | 1–10; default `5` |
+| `LATEX_COMPILER` | No | Path or name of the TeX compiler; default `tectonic` |
+| `LATEX_COMPILER_TIMEOUT_MS` | No | 5 s–15 min; default `300000` (cold bundle download) |
+| `LATEX_MAX_CONCURRENT_COMPILATIONS` | No | 1–4; default `1` |
+| `LATEX_MAX_OUTPUT_BYTES` | No | Default 10 MiB |
 
 Invalid configuration stops the process with exit code 1 and a message naming the failing setting (never echoing the value). CORS is credentialed but only for exact allowlisted origins and never a wildcard. Request logs include the method, path without query string, request ID, and response status only; request bodies, cookies, authorization headers, and query values are not logged. Production error responses contain no stack traces or internal error details.
 
@@ -717,6 +724,135 @@ curl -H "Authorization: Bearer $ACCESS_TOKEN" 'http://localhost:3000/api/matches
 - Education alignment compares degree level and field text; it does not model equivalent qualifications.
 - Semantic retrieval is unverified end-to-end on this machine (no embedding model), so matching has only been exercised through structured fallback.
 - Gemini explanations were never called with a real key; the Ollama path was verified live.
+
+## Resume generation (LaTeX)
+
+Phase 7 turns a user's knowledge base and a chosen job into a reviewed, approved LaTeX PDF. The AI writes **structured JSON only** — it never emits LaTeX.
+
+```
+POST /api/resumes/generate  →  ResumeGeneration (DRAFT)
+                                     ↓  claimed by the worker
+              context → project/skill selection → AI JSON → evidence check
+                                     ↓
+                              CONTENT_REVIEW  ← user edits here
+                                     ↓  approve
+                                  APPROVED
+                                     ↓  compile (Tectonic)
+                    ResumeVersion (immutable .tex + .pdf)
+```
+
+### Why the split matters
+
+A model that can write LaTeX can write `\input` or `\write18`. Instead it returns a small JSON object of bullets and categories, which is validated, checked against the user's records, rendered by a controlled renderer and compiled with shell escape disabled. **Every factual field — institution, employer, dates, technologies — is copied from the database, not from the model.**
+
+### Evidence validation
+
+A schema-valid answer proves the shape, not the truth. Every claim is checked:
+
+| Check | Example caught |
+| --- | --- |
+| Project/experience id belongs to the user | a project id from someone else |
+| Numeric claim appears in a record | "improved accuracy by 92%" |
+| Organisation named exists in the records | "led a team at Google DeepMind" |
+| Skill was declared by the user | a job keyword added as a skill |
+
+Anything that fails is removed and reported to the reviewer. A failed summary falls back to the user's own headline rather than publishing an unsupported figure.
+
+### Project selection
+
+Deterministic, from structured records — not vector similarity. Weighted by required technology overlap, domain relevance, preferred technologies and completion. A curated relation map lets a healthcare-ML project count for a "medical imaging" role without sharing a word. Users can pin, exclude and order projects; pinned projects always appear first.
+
+### Templates
+
+A built-in **ATS Minimal** template ships with the server and is seeded on startup (single column, no graphics, plain headings). Users can create, duplicate, edit and delete their own templates; built-ins are read-only.
+
+Placeholders: `{{NAME}} {{EMAIL}} {{PHONE}} {{LOCATION}} {{LINKEDIN}} {{GITHUB}} {{WEBSITE}} {{PORTFOLIO}} {{CONTACT_LINE}} {{LINK_LINE}} {{SUMMARY}} {{EDUCATION_SECTION}} {{SKILLS_SECTION}} {{PROJECTS_SECTION}} {{EXPERIENCE_SECTION}} {{CERTIFICATIONS_SECTION}} {{PUBLICATIONS_SECTION}} {{ACHIEVEMENTS_SECTION}}`.
+
+Example custom template:
+
+```latex
+\documentclass[10pt]{article}
+\begin{document}
+{\LARGE \textbf{{{NAME}}}}\\
+{{CONTACT_LINE}}
+\section*{Summary}
+{{SUMMARY}}
+\section*{Projects}
+{{PROJECTS_SECTION}}
+\section*{Education}
+{{EDUCATION_SECTION}}
+\end{document}
+```
+
+Unknown placeholders, duplicated section placeholders and dangerous commands (`\input`, `\include`, `\write18`, `\openout`) are rejected when the template is saved.
+
+**Importing an existing résumé** works with a `.tex` file or a `.zip` of the `.tex` plus allowed assets (`.cls .sty .bib .png .jpg .pdf`). The archive is parsed in memory with the central directory read directly: absolute paths, `..` traversal, control characters, encrypted entries, unsupported extensions and over-limit sizes are all rejected. Symlinks are not followed.
+
+### LaTeX escaping
+
+`& % $ # _ { } ~ ^ \` are escaped, and unicode punctuation is normalised (`—`→`---`, `…`→`\ldots{}`) *after* escaping so the replacement commands are not themselves escaped. URLs are restricted to http/https and rendered through `\href` with a URL-safe escape; an unsafe link becomes plain text.
+
+### Compilation
+
+Tectonic, spawned with an argument array (never a shell), in a fresh temporary directory per compile, with a minimal environment — no `DATABASE_URL`, no API keys — `--untrusted`, a wall-clock limit, an output-size limit and a concurrency gate of 1. The workspace is always removed. The PDF is validated (signature, `%%EOF`, real page count from inflated object streams) before it is stored.
+
+**Install Tectonic** (no sudo needed):
+
+```bash
+mkdir -p ~/.local/bin && cd /tmp \
+  && curl -sLO https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz \
+  && tar xzf tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz \
+  && mv tectonic ~/.local/bin/ && tectonic --version
+```
+
+Then set `LATEX_COMPILER=/home/<you>/.local/bin/tectonic` (or put it on `PATH`). The API starts without it; only compile endpoints return `503 COMPILER_UNAVAILABLE`.
+
+### Versioning
+
+Every compile creates a new `ResumeVersion` row with its own `.tex` and `.pdf`; nothing is overwritten. Editing approved content returns the generation to `CONTENT_REVIEW`, and edits are stored separately from the AI draft so a regeneration cannot silently discard them.
+
+### Quality report
+
+Validity, formatting and content checks plus a **keyword coverage** figure computed from the job's required skills. It is labelled `keyword_coverage`, never an "ATS score": no such score can be computed from a PDF, and claiming one would be fabricated precision.
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET/POST | `/api/resume-templates` | List (built-in + own) / create |
+| GET/PATCH/DELETE | `/api/resume-templates/:id` | Read / rename (own only) / delete (own only) |
+| POST | `/api/resume-templates/import` | Upload `.tex` or `.zip` |
+| POST | `/api/resume-templates/:id/duplicate` | Editable copy |
+| POST | `/api/resumes/generate` | Queue a generation (202) |
+| GET | `/api/resumes/generations` · `/:id` | List / read |
+| GET/PATCH | `/api/resumes/generations/:id/content` | Read / edit the draft |
+| POST | `/api/resumes/generations/:id/approve` | Approve for compilation |
+| POST | `/api/resumes/generations/:id/regenerate` | New AI draft, edits preserved |
+| POST | `/api/resumes/generations/:id/compile` | Render + compile (rate-limited) |
+| GET | `/api/resumes/compiler-status` | Whether a compiler is installed |
+| GET | `/api/resumes/:id/versions` | Version history |
+| GET | `/api/resumes/versions/:id/download` · `/latex` | PDF / `.tex` download |
+
+### Try it
+
+```bash
+curl -X POST http://localhost:3000/api/resumes/generate \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jobId":"<uuid>","templateId":"<uuid>","options":{"maxProjects":3}}'
+
+npm run worker -- --only=resumes        # generates the content
+
+curl -X POST http://localhost:3000/api/resumes/generations/<id>/approve -H "Authorization: Bearer $ACCESS_TOKEN"
+curl -X POST http://localhost:3000/api/resumes/generations/<id>/compile -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+### Known limitations
+
+- The AI writes bullets and a summary; everything else is assembled deterministically. A provider failure leaves the generation `FAILED` rather than inventing content.
+- Numeric-claim checking is lexical: a figure must appear in a record, so a legitimately reworded metric is rejected and must be re-added by the user. This errs toward safety.
+- One built-in template. Custom templates use a fixed placeholder set rather than arbitrary LaTeX macro support.
+- PDF text is not extracted back to verify section rendering; page count and file validity are checked.
+- No React résumé editor in this phase; the API is complete for it.
 
 ## Troubleshooting
 

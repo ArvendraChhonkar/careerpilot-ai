@@ -101,6 +101,14 @@ export function createApp({ config, logger, checkDatabase, auth }) {
       // and creating a run is rate-limited.
       app.use('/api/matching', auth.matching.router({ authenticate }));
     }
+
+    if (auth.resumes) {
+      // Templates and resume generations are private per user; each router
+      // authenticates internally and compilation is rate-limited.
+      const routers = auth.resumes.createRouters(authenticate);
+      app.use('/api/resume-templates', routers.templates);
+      app.use('/api/resumes', routers.resumes);
+    }
   }
 
   app.use(notFoundHandler);

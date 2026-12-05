@@ -125,6 +125,19 @@ const envSchema = z.object({
     .pipe(z.number().int().min(10000).max(600000)),
   MATCHING_WORKER_POLL_INTERVAL_MS: z.string().regex(/^\d+$/).default('2000').transform(Number)
     .pipe(z.number().int().min(250).max(60000)),
+
+  // --- Resumes (Phase 7) ---
+  RESUME_MAX_PROJECTS: z.string().regex(/^\d+$/).default('5').transform(Number)
+    .pipe(z.number().int().min(1).max(10)),
+  // The LaTeX compiler. Missing is not fatal: only compile endpoints report it.
+  LATEX_COMPILER: z.string().min(1).default('tectonic'),
+  // Generous default: the very first Tectonic run downloads its bundle.
+  LATEX_COMPILER_TIMEOUT_MS: z.string().regex(/^\d+$/).default('300000').transform(Number)
+    .pipe(z.number().int().min(5000).max(900000)),
+  LATEX_MAX_CONCURRENT_COMPILATIONS: z.string().regex(/^\d+$/).default('1').transform(Number)
+    .pipe(z.number().int().min(1).max(4)),
+  LATEX_MAX_OUTPUT_BYTES: z.string().regex(/^\d+$/).default('10485760').transform(Number)
+    .pipe(z.number().int().min(65536).max(104857600)),
 });
 
 export class ConfigurationError extends Error {
@@ -201,6 +214,13 @@ export function parseConfig(source = process.env) {
       maxExplanations: result.data.MATCHING_MAX_EXPLANATIONS,
       leaseDurationMs: result.data.MATCHING_LEASE_DURATION_MS,
       pollIntervalMs: result.data.MATCHING_WORKER_POLL_INTERVAL_MS,
+    }),
+    resumes: Object.freeze({
+      maxProjects: result.data.RESUME_MAX_PROJECTS,
+      compilerExecutable: result.data.LATEX_COMPILER,
+      compilerTimeoutMs: result.data.LATEX_COMPILER_TIMEOUT_MS,
+      maxConcurrentCompilations: result.data.LATEX_MAX_CONCURRENT_COMPILATIONS,
+      maxOutputBytes: result.data.LATEX_MAX_OUTPUT_BYTES,
     }),
   });
 }

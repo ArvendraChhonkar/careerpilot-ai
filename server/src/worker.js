@@ -7,6 +7,8 @@ import { createDiscoveryModule } from './modules/discovery/index.js';
 import { createDiscoveryWorker } from './modules/discovery/worker.js';
 import { createAIModule } from './modules/ai/index.js';
 import { createMatchingModule } from './modules/matching/index.js';
+import { createResumeModule } from './modules/resumes/index.js';
+import { LocalStorageProvider } from './providers/storage/local-storage.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // Standalone discovery worker. Runs in its own process so a long crawl never
@@ -24,6 +26,7 @@ export async function main(argv = process.argv.slice(2)) {
   const only = onlyArg ? onlyArg.split('=')[1] : 'all';
   const runDiscovery = only === 'all' || only === 'discovery';
   const runMatching = only === 'all' || only === 'matching';
+  const runResumes = only === 'all' || only === 'resumes';
 
   const prisma = new PrismaClient({ log: config.nodeEnv === 'development' ? ['warn', 'error'] : ['error'] });
 
@@ -57,6 +60,29 @@ export async function main(argv = process.argv.slice(2)) {
       pollIntervalMs: config.matching.pollIntervalMs,
       leaseDurationMs: config.matching.leaseDurationMs,
     }));
+  }
+
+  if (runResumes) {
+    // Resume generation reuses the AI gateway; the service itself needs the
+    // storage provider for template files.
+    const ai = createAIModule({ prisma, config, logger });
+    const matching = createMatchingModule({
+      prisma, config, logger,
+      aiService: ai.aiService,
+      settingsService: ai.settingsService,
+      retrievalService: ai.retrievalService,
+    });
+    const resumes = createResumeModule({
+      prisma,
+      config,
+      logger,
+      storage: new LocalStorageProvider({ rootDirectory: config.storageRoot }),
+      aiService: ai.aiService,
+      settingsService: ai.settingsService,
+      profileAggregator: matching.profileAggregator,
+      requirementService: matching.requirementService,
+    });
+    workers.push(resumes.createWorker());
   }
 
   if (workers.length === 0) {

@@ -82,7 +82,33 @@ test('parses a complete environment into typed configuration', () => {
       leaseDurationMs: 60000,
       pollIntervalMs: 2000,
     },
+    resumes: {
+      maxProjects: 5,
+      compilerExecutable: 'tectonic',
+      compilerTimeoutMs: 300000,
+      maxConcurrentCompilations: 1,
+      maxOutputBytes: 10485760,
+    },
   });
+});
+
+test('parses resume and compiler settings', () => {
+  const config = parseConfig({
+    ...validEnv,
+    RESUME_MAX_PROJECTS: '3',
+    LATEX_COMPILER: '/home/user/.local/bin/tectonic',
+    LATEX_COMPILER_TIMEOUT_MS: '45000',
+    LATEX_MAX_CONCURRENT_COMPILATIONS: '2',
+  });
+  assert.equal(config.resumes.maxProjects, 3);
+  assert.equal(config.resumes.compilerExecutable, '/home/user/.local/bin/tectonic');
+  assert.equal(config.resumes.compilerTimeoutMs, 45000);
+  assert.equal(config.resumes.maxConcurrentCompilations, 2);
+
+  assert.throws(
+    () => parseConfig({ ...validEnv, LATEX_MAX_CONCURRENT_COMPILATIONS: '99' }),
+    (error) => error instanceof ConfigurationError && /LATEX_MAX_CONCURRENT_COMPILATIONS/.test(error.message),
+  );
 });
 
 test('parses matching settings', () => {

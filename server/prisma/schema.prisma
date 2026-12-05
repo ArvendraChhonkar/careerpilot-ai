@@ -56,6 +56,11 @@ model User {
   matchingRuns      MatchingRun[]
   jobMatches        JobMatch[]
 
+  // Phase 7 — resumes
+  resumeTemplates   ResumeTemplate[]
+  resumeGenerations ResumeGeneration[]
+  resumeVersions    ResumeVersion[]
+
   @@index([createdAt])
 }
 
@@ -797,6 +802,7 @@ model Job {
   savedJobs SavedJob[]
   matches   JobMatch[]
   requirementProfile JobRequirementProfile?
+  resumeGenerations ResumeGeneration[]
 
   // A job is unique per company and provider by its external identifier.
   @@unique([startupId, atsProvider, externalId])
@@ -1037,4 +1043,124 @@ model JobMatch {
   @@index([userId, matchScore])
   @@index([userId, feedback])
   @@index([jobId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7 — resume intelligence, templates and generated PDFs
+// ---------------------------------------------------------------------------
+
+enum TemplateType {
+  BUILT_IN
+  CUSTOM
+}
+
+enum ResumeStatus {
+  DRAFT
+  GENERATING
+  CONTENT_REVIEW
+  APPROVED
+  COMPILING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum CompilationStatus {
+  PENDING
+  COMPILED
+  FAILED
+}
+
+// A LaTeX template. Built-in rows have no userId and can never be edited by a
+// user; custom rows always belong to exactly one user.
+model ResumeTemplate {
+  id           String       @id @default(uuid()) @db.Uuid
+  // Null only for built-in templates, which are shared read-only.
+  userId       String?      @db.Uuid
+  name         String       @db.VarChar(120)
+  description  String?      @db.VarChar(500)
+  templateType TemplateType
+  // Storage key of the main .tex file (built-ins use a checked-in file).
+  sourceStorageKey String?  @db.VarChar(255)
+  mainFile     String       @db.VarChar(120) @default("resume.tex")
+  placeholders String[]     @default([])
+  isBuiltIn    Boolean      @default(false)
+  isActive     Boolean      @default(true)
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @db.Timestamptz(3)
+
+  user        User?             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  generations ResumeGeneration[]
+
+  // Built-ins are unique by name; a user cannot have two templates with one name.
+  @@unique([userId, name])
+  @@index([userId, templateType])
+  @@index([isBuiltIn, isActive])
+}
+
+// One generation attempt for one job. Content lives here; compiled artefacts
+// live in ResumeVersion so a recompile never destroys an earlier PDF.
+model ResumeGeneration {
+  id           String       @id @default(uuid()) @db.Uuid
+  userId       String       @db.Uuid
+  jobId        String       @db.Uuid
+  // The Phase 6 match that seeded this resume, when there was one.
+  jobMatchId   String?      @db.Uuid
+  templateId   String       @db.Uuid
+  status       ResumeStatus @default(DRAFT)
+
+  provider     String?      @db.VarChar(40)
+  model        String?      @db.VarChar(120)
+  // Generated content and the user-edited approved version are stored
+  // separately so regeneration never silently overwrites human edits.
+  content      Json?
+  approvedContent Json?
+  qualityReport Json?
+  options      Json         @default("{}")
+
+  algorithmVersion String    @db.VarChar(20) @default("v1")
+  promptVersion    String    @db.VarChar(20) @default("v1")
+
+  leaseOwner    String?   @db.VarChar(120)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @db.Timestamptz(3)
+  cancelRequestedAt DateTime? @db.Timestamptz(3)
+  lastErrorCode String?   @db.VarChar(60)
+
+  approvedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job      Job            @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  template ResumeTemplate @relation(fields: [templateId], references: [id])
+  versions ResumeVersion[]
+
+  @@index([userId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([jobId])
+  @@index([leaseExpiresAt])
+}
+
+// An immutable snapshot: every compile produces a new row, never an overwrite.
+model ResumeVersion {
+  id           String            @id @default(uuid()) @db.Uuid
+  userId       String            @db.Uuid
+  generationId String            @db.Uuid
+  versionNumber Int
+  latexStorageKey String         @db.VarChar(255)
+  pdfStorageKey   String?        @db.VarChar(255)
+  contentSnapshot Json
+  templateSnapshot Json
+  pageCount       Int?
+  compilationStatus CompilationStatus @default(PENDING)
+  compilationError  String?      @db.VarChar(300)
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  generation ResumeGeneration @relation(fields: [generationId], references: [id], onDelete: Cascade)
+
+  @@unique([generationId, versionNumber])
+  @@index([userId, createdAt])
 }

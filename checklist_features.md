@@ -207,22 +207,34 @@ Two limits are recorded rather than glossed over:
 
 ## 9. Resume Studio — Phase 7
 
-- [ ] Base LaTeX template storage
-- [ ] Template versioning
-- [ ] Structured resume-tailoring schema
-- [ ] Retrieve job-relevant approved profile facts
-- [ ] Select relevant projects based on evidence
-- [ ] Validate all generated content
-- [ ] Prevent unsupported claims and invented metrics
-- [ ] Controlled template renderer
-- [ ] LaTeX special-character handling
-- [ ] Tectonic or equivalent compiler integration
-- [ ] Compilation timeout and resource limits
-- [ ] PDF generation and storage
-- [ ] Store LaTeX source and resume version
-- [ ] Preview and download PDF
-- [ ] Download source `.tex`
-- [ ] User review/approval before use in an application
+- [x] Base LaTeX template storage
+- [x] Template versioning
+- [x] Structured resume-tailoring schema
+- [x] Retrieve job-relevant approved profile facts
+- [x] Select relevant projects based on evidence
+- [x] Validate all generated content
+- [x] Prevent unsupported claims and invented metrics
+- [x] Controlled template renderer
+- [x] LaTeX special-character handling
+- [x] Tectonic or equivalent compiler integration
+- [x] Compilation timeout and resource limits
+- [x] PDF generation and storage
+- [x] Store LaTeX source and resume version
+- [x] Preview and download PDF
+- [x] Download source `.tex`
+- [x] User review/approval before use in an application
+
+**Phase 7 notes.** All resume items are implemented and verified, including **actual Tectonic
+compilation** (Tectonic 0.17.0, real PDF produced and its text extracted). Two items are
+interpreted conservatively:
+
+- *Template versioning*: every compiled output is an immutable `ResumeVersion` snapshot of both
+  content and template; templates themselves are not separately versioned as revisions.
+- *Preview*: the PDF and `.tex` are downloadable through authenticated endpoints. There is no
+  rendered preview UI in this phase (backend-only), so "preview" means retrieving the file.
+
+Not verified: Gemini was never called with a real key; the Ollama path was verified live.
+
 
 ## 10. Email Assistant and Delivery — Phase 8B
 

@@ -57,6 +57,12 @@ export function createErrorHandler({ logger, environment = 'development' } = {})
       'AI_RATE_LIMITED',
       'SERVICE_UNAVAILABLE',
       'GITHUB_UNAVAILABLE',
+      // Resumes: a missing TeX compiler is a deployment problem the client must
+      // be able to distinguish from a bug, so its code survives.
+      'COMPILER_UNAVAILABLE',
+      'COMPILATION_FAILED',
+      'COMPILATION_TIMEOUT',
+      'RESUME_AI_UNAVAILABLE',
     ]);
 
     let code = 'INTERNAL_SERVER_ERROR';

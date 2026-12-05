@@ -7,6 +7,7 @@ import { createKnowledgeBaseModule } from './modules/knowledge-base.js';
 import { createAIModule } from './modules/ai/index.js';
 import { createDiscoveryModule } from './modules/discovery/index.js';
 import { createMatchingModule } from './modules/matching/index.js';
+import { createResumeModule } from './modules/resumes/index.js';
 import { createKnowledgeRateLimiters } from './modules/shared/rate-limiters.js';
 import { createGitHubClient } from './modules/github/github-client.js';
 import { LocalStorageProvider } from './providers/storage/local-storage.js';
@@ -54,6 +55,24 @@ export async function main() {
   const githubClient = createGitHubClient({ token: config.githubToken });
 
   const ai = createAIModule({ prisma, config, logger });
+  const matching = createMatchingModule({
+    prisma,
+    config,
+    logger,
+    aiService: ai.aiService,
+    settingsService: ai.settingsService,
+    retrievalService: ai.retrievalService,
+  });
+  const resumes = createResumeModule({
+    prisma,
+    config,
+    logger,
+    storage,
+    aiService: ai.aiService,
+    settingsService: ai.settingsService,
+    profileAggregator: matching.profileAggregator,
+    requirementService: matching.requirementService,
+  });
 
   const app = createApp({
     config,
@@ -70,21 +89,18 @@ export async function main() {
       }),
       ai,
       discovery: createDiscoveryModule({ prisma, config, logger }),
-      matching: createMatchingModule({
-        prisma,
-        config,
-        logger,
-        // Matching reuses the Phase 4 gateway and retrieval, read-only.
-        aiService: ai.aiService,
-        settingsService: ai.settingsService,
-        retrievalService: ai.retrievalService,
-      }),
+      matching,
+      resumes,
     },
   });
   const lifecycle = createServerLifecycle({ app, prisma, port: config.port, logger });
 
   try {
     await lifecycle.start();
+    // Built-in templates are seeded once; failure here must not stop the API.
+    await resumes.ensureBuiltIns().catch((error) => {
+      logger.warn({ errorName: error?.name }, 'Built-in resume templates could not be seeded');
+    });
   } catch (error) {
     logger.fatal(safeErrorDiagnostic(error), 'API startup failed');
     await prisma.$disconnect();

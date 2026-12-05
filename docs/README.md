@@ -31,7 +31,7 @@ Deferred, recorded rather than skipped silently:
   verified records.
 - User-facing data export and account deletion endpoints. Database cascades are in place and
   covered by integration tests.
-- RAG, embeddings and AI generation (delivered in Phase 4), job matching (delivered in Phase 6), plus email — see below.
+- RAG and AI generation (Phase 4), job matching (Phase 6), LaTeX resume generation (Phase 7), plus email — see below.
 
 ## Phase 4 status (AI Gateway and RAG)
 
@@ -125,4 +125,37 @@ Not verified, and recorded rather than assumed:
 Two defects were found by running the live path and then fixed: a single-component match was
 reported as 0/100 instead of scoring, and the explanation prompt contained an example project name
 the model echoed back as fact.
+
+
+## Phase 7 status (Resume Generation)
+
+Implemented and verified:
+
+- Structured AI output (bullets and categories only) assembled with database-sourced facts; the
+  model never produces LaTeX.
+- Evidence validation rejecting unowned project ids, unsupported numbers, invented employers and
+  undeclared skills.
+- Deterministic project selection with a curated domain-relation map, plus pin/exclude/limit.
+- Controlled template renderer with full LaTeX escaping, http/https-only links and rejection of
+  `\input`, `\include`, `\write18` and `\openout`.
+- Built-in ATS template seeded at startup; custom templates stored privately and owned per user.
+- Safe ZIP import: direct central-directory parsing, traversal and symlink rejection, size and
+  count limits.
+- Tectonic compilation with no shell, a minimal environment, `--untrusted`, a temporary workspace,
+  timeout, output cap and a concurrency limit of 1.
+- Immutable version history; approval required before compilation; edits never overwritten.
+- Deterministic quality report with keyword coverage, explicitly not an ATS score.
+
+Verified for real:
+
+- Tectonic 0.17.0 installed and executing: a real PDF compiled, its text extracted (name, summary,
+  education dates, skills, AI-written bullet) — via both the module and the HTTP API.
+- A live generation with real Ollama, approved and compiled in 0.685 s.
+- All seven migrations applied to a fresh PostgreSQL; ownership, uniqueness, cascade and lease
+  recovery exercised against it.
+
+Not verified:
+
+- Gemini has never been called with a real key.
+- PDF text is not re-extracted to confirm every section rendered; validity and page count are.
 

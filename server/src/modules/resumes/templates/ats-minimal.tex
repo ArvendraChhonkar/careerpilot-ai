@@ -1,0 +1,49 @@
+\documentclass[10pt,letterpaper]{article}
+
+% ATS-friendly technical resume: single column, no float layout, standard
+% section headings, no decorative graphics or icons.
+\usepackage[letterpaper,margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{hyperref}
+\usepackage{xcolor}
+
+\hypersetup{hidelinks}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+
+\titleformat{\section}{\large\bfseries}{}{0pt}{}[\vspace{2pt}\hrule]
+\titlespacing{\section}{0pt}{10pt}{6pt}
+
+\setlist[itemize]{leftmargin=1.2em,itemsep=1pt,topsep=2pt,parsep=0pt}
+
+\begin{document}
+
+\begin{center}
+{\LARGE \textbf{{{NAME}}}}\\[4pt]
+% CONTACT_LINE keeps the separator from appearing when a field is empty.
+{{CONTACT_LINE}}\\[2pt]
+{{LINK_LINE}}
+\end{center}
+
+\vspace{2pt}
+
+{{SUMMARY}}
+
+{{EDUCATION_SECTION}}
+
+{{SKILLS_SECTION}}
+
+{{PROJECTS_SECTION}}
+
+{{EXPERIENCE_SECTION}}
+
+{{CERTIFICATIONS_SECTION}}
+
+{{PUBLICATIONS_SECTION}}
+
+{{ACHIEVEMENTS_SECTION}}
+
+\end{document}
