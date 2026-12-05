@@ -5,6 +5,7 @@ import { parseConfig } from './config/env.js';
 import { createAuthModule } from './modules/auth/index.js';
 import { createKnowledgeBaseModule } from './modules/knowledge-base.js';
 import { createAIModule } from './modules/ai/index.js';
+import { createDiscoveryModule } from './modules/discovery/index.js';
 import { createKnowledgeRateLimiters } from './modules/shared/rate-limiters.js';
 import { createGitHubClient } from './modules/github/github-client.js';
 import { LocalStorageProvider } from './providers/storage/local-storage.js';
@@ -65,6 +66,7 @@ export async function main() {
         logger,
       }),
       ai: createAIModule({ prisma, config, logger }),
+      discovery: createDiscoveryModule({ prisma, config, logger }),
     },
   });
   const lifecycle = createServerLifecycle({ app, prisma, port: config.port, logger });

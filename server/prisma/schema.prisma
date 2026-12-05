@@ -48,6 +48,10 @@ model User {
   knowledgeChunks   KnowledgeChunk[]
   knowledgeIndex    KnowledgeIndexState?
 
+  // Phase 5 — discovery state owned by the user (public job/startup rows are shared)
+  savedJobs         SavedJob[]
+  discoveryRuns     DiscoveryRun[]
+
   @@index([createdAt])
 }
 
@@ -539,4 +543,320 @@ model KnowledgeChunk {
   @@unique([sourceType, sourceId, chunkIndex])
   @@index([userId])
   @@index([userId, sourceType, sourceId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — startup and job discovery
+// ---------------------------------------------------------------------------
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  NEEDS_REVIEW
+  REJECTED
+}
+
+enum DatePrecision {
+  EXACT
+  DAY
+  MONTH
+  YEAR
+  UNKNOWN
+}
+
+enum SourceType {
+  RSS
+  COMPANY_NEWS
+  DIRECTORY
+  MANUAL
+  ATS
+  GENERIC_CAREER_PAGE
+}
+
+enum SourceHealth {
+  UNKNOWN
+  HEALTHY
+  DEGRADED
+  FAILING
+  DISABLED
+}
+
+enum ATSProvider {
+  GREENHOUSE
+  LEVER
+  ASHBY
+  GENERIC
+  MANUAL
+}
+
+enum EmploymentType {
+  INTERNSHIP
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  RESEARCH
+  TEMPORARY
+  UNKNOWN
+}
+
+enum JobWorkMode {
+  REMOTE
+  HYBRID
+  ONSITE
+  UNKNOWN
+}
+
+enum JobStatus {
+  OPEN
+  STALE
+  CLOSED
+  UNKNOWN
+}
+
+enum SavedJobStatus {
+  INTERESTED
+  IGNORED
+}
+
+enum DiscoveryRunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+  CANCELLED
+}
+
+// A company. Public and shared: never carries user-private data.
+model Startup {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String   @db.VarChar(200)
+  // Lowercased name with punctuation removed; used for exact alias matching,
+  // never for fuzzy merging.
+  slug          String   @unique @db.VarChar(220)
+  canonicalDomain String? @unique @db.VarChar(255)
+  website       String?  @db.VarChar(500)
+  careersUrl    String?  @db.VarChar(500)
+  // Where careersUrl came from, for provenance.
+  careersUrlSource String? @db.VarChar(500)
+  atsProvider   ATSProvider?
+  atsBoardToken String?  @db.VarChar(200)
+  description   String?  @db.VarChar(4000)
+  industry      String?  @db.VarChar(120)
+  headquarters  String?  @db.VarChar(200)
+  foundedYear   Int?
+  country       String?  @db.VarChar(80)
+  verificationStatus VerificationStatus @default(PENDING)
+  firstDiscoveredAt  DateTime @default(now()) @db.Timestamptz(3)
+  lastEnrichedAt     DateTime? @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  aliases      StartupAlias[]
+  fundingEvents FundingEvent[]
+  jobs          Job[]
+
+  @@index([name])
+  @@index([industry])
+  @@index([country])
+  @@index([verificationStatus])
+}
+
+// Extra names/domains that map to the same company. Kept separate so a new
+// spelling never silently renames an existing company.
+model StartupAlias {
+  id        String   @id @default(uuid()) @db.Uuid
+  startupId String   @db.Uuid
+  name      String   @db.VarChar(220)
+  domain    String?  @db.VarChar(255)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  startup Startup @relation(fields: [startupId], references: [id], onDelete: Cascade)
+
+  @@unique([startupId, name])
+  @@index([name])
+}
+
+model FundingEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  startupId      String   @db.Uuid
+  roundType      String?  @db.VarChar(60)
+  // Numeric amount in the smallest sensible unit (whole currency units).
+  amount         Decimal? @db.Decimal(18, 2)
+  currency       String?  @db.VarChar(3)
+  amountRaw      String?  @db.VarChar(120)
+  // The date the round was announced/when it happened, when the source states it.
+  eventDate      DateTime? @db.Date
+  datePrecision  DatePrecision @default(UNKNOWN)
+  // True when eventDate was inferred from the article's publication date, so
+  // readers know it is a proxy rather than a stated funding date.
+  dateIsProxy    Boolean  @default(false)
+  investors      String[] @default([])
+  verificationStatus VerificationStatus @default(PENDING)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  startup  Startup          @relation(fields: [startupId], references: [id], onDelete: Cascade)
+  evidence FundingEvidence[]
+
+  @@index([startupId])
+  @@index([eventDate])
+  @@index([roundType])
+}
+
+// One piece of supporting evidence for a funding event. A round reported by
+// three outlets produces three evidence rows, not three events.
+model FundingEvidence {
+  id             String   @id @default(uuid()) @db.Uuid
+  fundingEventId String   @db.Uuid
+  sourceItemId   String   @db.Uuid
+  evidenceExcerpt String? @db.VarChar(1000)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  fundingEvent FundingEvent @relation(fields: [fundingEventId], references: [id], onDelete: Cascade)
+  sourceItem   SourceItem   @relation(fields: [sourceItemId], references: [id], onDelete: Cascade)
+
+  @@unique([fundingEventId, sourceItemId])
+  @@index([sourceItemId])
+}
+
+// A raw retrieved item (feed entry, directory row, manual entry).
+model SourceItem {
+  id           String     @id @default(uuid()) @db.Uuid
+  sourceName   String     @db.VarChar(120)
+  sourceType   SourceType
+  originalUrl  String     @db.VarChar(1000)
+  canonicalUrl String?    @db.VarChar(1000)
+  title        String?    @db.VarChar(500)
+  summary      String?    @db.VarChar(4000)
+  publishedAt  DateTime?  @db.Timestamptz(3)
+  retrievedAt  DateTime   @default(now()) @db.Timestamptz(3)
+  // SHA-256 of the canonical URL + title, for de-duplication across runs.
+  contentHash  String     @unique @db.VarChar(64)
+  metadata     Json       @default("{}")
+  // Set when an item looked like funding news but could not be parsed.
+  processingStatus String? @db.VarChar(40)
+  createdAt    DateTime   @default(now()) @db.Timestamptz(3)
+
+  evidence FundingEvidence[]
+
+  @@index([sourceName, publishedAt])
+  @@index([canonicalUrl])
+}
+
+// Configured ingestion source and its health. No secrets are stored here;
+// credentials would live in the environment.
+model DiscoverySource {
+  id            String      @id @default(uuid()) @db.Uuid
+  name          String      @unique @db.VarChar(120)
+  sourceType    SourceType
+  url           String      @db.VarChar(1000)
+  enabled       Boolean     @default(true)
+  health        SourceHealth @default(UNKNOWN)
+  lastFetchedAt DateTime?   @db.Timestamptz(3)
+  lastSuccessAt DateTime?   @db.Timestamptz(3)
+  consecutiveFailures Int   @default(0)
+  lastErrorCode String?     @db.VarChar(60)
+  createdAt     DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime    @updatedAt @db.Timestamptz(3)
+}
+
+// A published job. Globally shared; per-user state lives in SavedJob.
+model Job {
+  id               String         @id @default(uuid()) @db.Uuid
+  startupId        String         @db.Uuid
+  externalId       String         @db.VarChar(200)
+  atsProvider      ATSProvider
+  title            String         @db.VarChar(300)
+  department       String?        @db.VarChar(200)
+  location         String?        @db.VarChar(300)
+  country          String?        @db.VarChar(80)
+  employmentType   EmploymentType @default(UNKNOWN)
+  workMode         JobWorkMode    @default(UNKNOWN)
+  description      String?        @db.Text
+  descriptionHtml  String?        @db.Text
+  requirements     String[]       @default([])
+  responsibilities String[]       @default([])
+  applicationUrl   String?        @db.VarChar(1000)
+  sourceUrl        String         @db.VarChar(1000)
+  publishedAt      DateTime?      @db.Timestamptz(3)
+  firstSeenAt      DateTime       @default(now()) @db.Timestamptz(3)
+  lastSeenAt       DateTime       @default(now()) @db.Timestamptz(3)
+  lastVerifiedAt   DateTime?      @db.Timestamptz(3)
+  status           JobStatus      @default(UNKNOWN)
+  closedAt         DateTime?      @db.Timestamptz(3)
+  consecutiveMissingCount Int     @default(0)
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime       @updatedAt @db.Timestamptz(3)
+
+  startup   Startup    @relation(fields: [startupId], references: [id], onDelete: Cascade)
+  savedJobs SavedJob[]
+
+  // A job is unique per company and provider by its external identifier.
+  @@unique([startupId, atsProvider, externalId])
+  @@index([startupId, status])
+  @@index([status, publishedAt])
+  @@index([employmentType])
+  @@index([workMode])
+  @@index([lastVerifiedAt])
+}
+
+model SavedJob {
+  id        String         @id @default(uuid()) @db.Uuid
+  userId    String         @db.Uuid
+  jobId     String         @db.Uuid
+  status    SavedJobStatus @default(INTERESTED)
+  notes     String?        @db.VarChar(4000)
+  savedAt   DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+  @@index([userId, savedAt])
+}
+
+enum DiscoveryRunTaskStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+// A user-initiated discovery job. Persisted so progress survives restarts and
+// so a worker can claim it atomically.
+model DiscoveryRun {
+  id     String              @id @default(uuid()) @db.Uuid
+  userId String              @db.Uuid
+  status DiscoveryRunStatus  @default(QUEUED)
+  filters Json               @default("{}")
+
+  // Lease fields: a worker holds the row while it works, and an expired lease
+  // can be reclaimed after a crash.
+  leaseOwner    String?   @db.VarChar(120)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @db.Timestamptz(3)
+  cancelRequestedAt DateTime? @db.Timestamptz(3)
+
+  sourcesProcessed      Int @default(0)
+  startupsDiscovered    Int @default(0)
+  fundingEventsDiscovered Int @default(0)
+  jobsDiscovered        Int @default(0)
+  jobsUpdated           Int @default(0)
+  errorsCount           Int @default(0)
+  lastErrorCode         String? @db.VarChar(60)
+
+  startedAt   DateTime? @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([leaseExpiresAt])
 }

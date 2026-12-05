@@ -14,7 +14,8 @@
     "prisma:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:status": "prisma migrate status"
+    "db:status": "prisma migrate status",
+    "worker": "node src/worker.js"
   },
   "dependencies": {
     "@google/genai": "3.7.0",

@@ -6,6 +6,14 @@ const booleanFromEnv = z
   .default('false')
   .transform((value) => value === 'true' || value === '1');
 
+// Same transform with a `true` default. Kept separate because Zod applies a
+// schema-level default BEFORE the transform: `.transform(...).default('true')`
+// would return the raw string 'true' instead of a boolean.
+const booleanFromEnvTrue = z
+  .enum(['true', 'false', '1', '0'])
+  .default('true')
+  .transform((value) => value === 'true' || value === '1');
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.string().regex(/^\d+$/).default('3000').transform(Number).pipe(z.number().int().min(1).max(65535)),
@@ -83,6 +91,29 @@ const envSchema = z.object({
     .pipe(z.number().min(0).max(1)),
   RAG_MAX_CONTEXT_CHARS: z.string().regex(/^\d+$/).default('12000').transform(Number)
     .pipe(z.number().int().min(1000).max(100000)),
+
+  // --- Discovery (Phase 5) ---
+  DISCOVERY_ENABLED: booleanFromEnvTrue,
+  DISCOVERY_MAX_CONCURRENCY: z.string().regex(/^\d+$/).default('2').transform(Number)
+    .pipe(z.number().int().min(1).max(10)),
+  DISCOVERY_REQUEST_TIMEOUT_MS: z.string().regex(/^\d+$/).default('15000').transform(Number)
+    .pipe(z.number().int().min(1000).max(120000)),
+  DISCOVERY_MAX_REDIRECTS: z.string().regex(/^\d+$/).default('3').transform(Number)
+    .pipe(z.number().int().min(0).max(10)),
+  DISCOVERY_MAX_RESPONSE_BYTES: z.string().regex(/^\d+$/).default('5242880').transform(Number)
+    .pipe(z.number().int().min(65536).max(50_000_000)),
+  DISCOVERY_MAX_RETRIES: z.string().regex(/^\d+$/).default('3').transform(Number)
+    .pipe(z.number().int().min(0).max(10)),
+  DISCOVERY_WORKER_POLL_INTERVAL_MS: z.string().regex(/^\d+$/).default('2000').transform(Number)
+    .pipe(z.number().int().min(250).max(60000)),
+  DISCOVERY_LEASE_DURATION_MS: z.string().regex(/^\d+$/).default('60000').transform(Number)
+    .pipe(z.number().int().min(10000).max(600000)),
+  DISCOVERY_DEFAULT_FUNDING_WINDOW_DAYS: z.string().regex(/^\d+$/).default('90').transform(Number)
+    .pipe(z.number().int().min(1).max(365)),
+  DISCOVERY_USER_AGENT: z.string().min(1).default('CareerPilotBot/1.0 (+https://github.com/ArvendraChhonkar/careerpilot-ai)'),
+  // Comma-separated "name=url" pairs. Empty means no feeds are configured and
+  // discovery runs report NO_SOURCES rather than failing.
+  FUNDING_FEED_URLS: z.string().default(''),
 });
 
 export class ConfigurationError extends Error {
@@ -140,5 +171,44 @@ export function parseConfig(source = process.env) {
       minSimilarity: result.data.RAG_MIN_SIMILARITY,
       maxContextChars: result.data.RAG_MAX_CONTEXT_CHARS,
     }),
+    discovery: Object.freeze({
+      enabled: result.data.DISCOVERY_ENABLED,
+      maxConcurrency: result.data.DISCOVERY_MAX_CONCURRENCY,
+      requestTimeoutMs: result.data.DISCOVERY_REQUEST_TIMEOUT_MS,
+      maxRedirects: result.data.DISCOVERY_MAX_REDIRECTS,
+      maxResponseBytes: result.data.DISCOVERY_MAX_RESPONSE_BYTES,
+      maxRetries: result.data.DISCOVERY_MAX_RETRIES,
+      workerPollIntervalMs: result.data.DISCOVERY_WORKER_POLL_INTERVAL_MS,
+      leaseDurationMs: result.data.DISCOVERY_LEASE_DURATION_MS,
+      defaultFundingWindowDays: result.data.DISCOVERY_DEFAULT_FUNDING_WINDOW_DAYS,
+      userAgent: result.data.DISCOVERY_USER_AGENT,
+      fundingFeeds: parseFundingFeeds(result.data.FUNDING_FEED_URLS),
+    }),
   });
+}
+
+// Accepts "techcrunch=https://techcrunch.com/feed/,other=https://example.com/rss"
+// or bare URLs (named after their host). Bad entries are skipped, not fatal:
+// one mistyped feed must not stop the API from starting.
+export function parseFundingFeeds(raw) {
+  return String(raw ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const separator = entry.indexOf('=');
+      const name = separator > 0 ? entry.slice(0, separator).trim() : null;
+      const url = separator > 0 ? entry.slice(separator + 1).trim() : entry;
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return {
+          name: (name || parsed.hostname.replace(/^www\./, '')).slice(0, 120),
+          url: parsed.toString(),
+        };
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
 }

@@ -31,7 +31,7 @@ Deferred, recorded rather than skipped silently:
   verified records.
 - User-facing data export and account deletion endpoints. Database cascades are in place and
   covered by integration tests.
-- RAG, embeddings, AI generation, job discovery, matching and email — later phases.
+- RAG, embeddings and AI generation (delivered in Phase 4), plus job matching and email — see below.
 
 ## Phase 4 status (AI Gateway and RAG)
 
@@ -60,3 +60,35 @@ Not verified, and recorded rather than assumed:
   index when embeddings are unavailable.
 - Gemini generation was implemented against the `@google/genai` 3.7.0 type definitions but was
   never called with a real API key. Cloud consent enforcement is covered by tests.
+
+## Phase 5 status (Startup and Job Discovery)
+
+Implemented and verified:
+
+- Funding RSS ingestion with a dependency-free parser, article de-duplication by content hash,
+  deterministic funding extraction, evidence storage and source health tracking.
+- Greenhouse, Lever and Ashby job-board adapters normalising into one Zod-validated job schema.
+- Job freshness tracking that never closes a listing on a failed, rate-limited or partial fetch.
+- PostgreSQL-backed discovery worker with `FOR UPDATE SKIP LOCKED` claiming, leases, retry backoff
+  and recovery of runs orphaned by a crashed worker.
+- SSRF-protected fetching used for every outbound request, including per-hop redirect validation
+  and DNS checks against all resolved addresses.
+- Per-user runs and saved jobs, shared public startup/job/funding records, admin-only manual entry.
+
+Verified against live external services:
+
+- `techcrunch.com/feed/` ingested end to end: 23 articles stored, 2 funding events with evidence,
+  source marked HEALTHY.
+- Live Greenhouse (750 jobs), Lever (10) and Ashby (185) payloads normalised with **zero schema
+  failures** (945 real jobs), which is where the Ashby `isRemote` and Greenhouse `first_published`
+  behaviours were discovered.
+- All five migrations applied to a fresh PostgreSQL with pgvector; atomic claiming, lease recovery,
+  unique constraints, cascades and default status filtering executed against the real database.
+
+Not verified, and recorded rather than assumed:
+
+- The frontend is deferred by agreement; there is no React client yet.
+- Scheduled/periodic refresh is not wired up (manual trigger and worker only).
+- Automatic careers-page discovery from a company homepage is not implemented.
+- Company identity resolution is exact-match only; no fuzzy merging.
+

@@ -115,35 +115,52 @@ tested. Two items remain open deliberately:
 
 ## 5. Startup and Funding Discovery — Phase 5A
 
-- [ ] Source adapter interface defined
-- [ ] Source configuration and enable/disable controls
-- [ ] At least one funding/news source integrated
-- [ ] RSS/API ingestion where available
+- [x] Source adapter interface defined
+- [x] Source configuration and enable/disable controls
+- [x] At least one funding/news source integrated
+- [x] RSS/API ingestion where available
 - [ ] Company normalization and deduplication
-- [ ] Funding event extraction
-- [ ] Announcement date and event date represented separately
-- [ ] Original source URL stored
-- [ ] Source publication date stored when available
-- [ ] Retrieval and verification timestamps stored
-- [ ] AI-extracted facts marked unverified until reviewed
-- [ ] Rate limits and bounded concurrency enforced
-- [ ] Source failures logged and surfaced
+- [x] Funding event extraction
+- [x] Announcement date and event date represented separately
+- [x] Original source URL stored
+- [x] Source publication date stored when available
+- [x] Retrieval and verification timestamps stored
+- [x] AI-extracted facts marked unverified until reviewed
+- [x] Rate limits and bounded concurrency enforced
+- [x] Source failures logged and surfaced
+
+**Phase 5A notes.** RSS ingestion, funding extraction, evidence storage and source health are
+implemented and verified against a live feed. Company normalisation does *exact* domain/slug/alias
+matching only — deliberately no fuzzy or similarity-based merging, so the "normalization and
+deduplication" item stays open for a reviewed identity-resolution step. Extraction is deterministic
+rather than AI-based; AI extraction remains optional and is not wired in.
+
 
 ## 6. Job Discovery — Phase 5B
 
-- [ ] Job source adapter interface
+- [x] Job source adapter interface
 - [ ] Official company careers page discovery
-- [ ] First public ATS adapter implemented
-- [ ] Additional ATS adapters (Greenhouse, Lever, Ashby) added as appropriate
-- [ ] Job description extraction
-- [ ] Internship and entry-level role classification
-- [ ] Job URL and source URL stored
-- [ ] Posting and last-checked timestamps stored
-- [ ] Open/closed/stale/unknown states supported
-- [ ] Duplicate job detection
-- [ ] Manual refresh supported
+- [x] First public ATS adapter implemented
+- [x] Additional ATS adapters (Greenhouse, Lever, Ashby) added as appropriate
+- [x] Job description extraction
+- [x] Internship and entry-level role classification
+- [x] Job URL and source URL stored
+- [x] Posting and last-checked timestamps stored
+- [x] Open/closed/stale/unknown states supported
+- [x] Duplicate job detection
+- [x] Manual refresh supported
 - [ ] Scheduled refresh supported when background jobs are introduced
-- [ ] User can open the original listing
+- [x] User can open the original listing
+
+**Phase 5B notes.** Greenhouse, Lever and Ashby boards are integrated and verified against live
+APIs; jobs normalise into one schema with freshness tracking that never closes a listing on a
+failed or partial fetch. Remaining open items are intentional:
+
+- *Official careers page discovery*: automatically finding and classifying a company's careers page
+  from its homepage is not implemented, so jobs flow only for startups with a known board.
+- *Scheduled refresh*: runs are queued and executed by the worker on demand; no repeating scheduler
+  is wired up yet. `npm run worker -- --once` can be driven by an external cron.
+
 
 ## 7. Job Matching — Phase 6
 

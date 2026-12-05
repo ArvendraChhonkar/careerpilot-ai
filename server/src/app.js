@@ -86,6 +86,15 @@ export function createApp({ config, logger, checkDatabase, auth }) {
       app.use('/api/ai', auth.ai.router({ authenticate }));
       app.use('/api/knowledge', auth.ai.knowledgeRouter({ authenticate }));
     }
+
+    if (auth.discovery) {
+      // Each router authenticates internally; discovery runs are rate-limited.
+      const routers = auth.discovery.routers({ authenticate });
+      app.use('/api/discovery', routers.discovery);
+      app.use('/api/startups', routers.startups);
+      app.use('/api/jobs', routers.jobs);
+      app.use('/api/funding', routers.funding);
+    }
   }
 
   app.use(notFoundHandler);

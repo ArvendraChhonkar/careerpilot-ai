@@ -62,7 +62,52 @@ test('parses a complete environment into typed configuration', () => {
       minSimilarity: 0,
       maxContextChars: 12000,
     },
+    discovery: {
+      enabled: true,
+      maxConcurrency: 2,
+      requestTimeoutMs: 15000,
+      maxRedirects: 3,
+      maxResponseBytes: 5242880,
+      maxRetries: 3,
+      workerPollIntervalMs: 2000,
+      leaseDurationMs: 60000,
+      defaultFundingWindowDays: 90,
+      userAgent: 'CareerPilotBot/1.0 (+https://github.com/ArvendraChhonkar/careerpilot-ai)',
+      fundingFeeds: [],
+    },
   });
+});
+
+test('parses discovery settings and funding feeds', () => {
+  const config = parseConfig({
+    ...validEnv,
+    DISCOVERY_ENABLED: 'false',
+    DISCOVERY_MAX_CONCURRENCY: '4',
+    DISCOVERY_MAX_RESPONSE_BYTES: '1048576',
+    DISCOVERY_USER_AGENT: 'TestBot/1.0',
+    FUNDING_FEED_URLS: 'techcrunch=https://techcrunch.com/feed/,other=https://example.com/rss',
+  });
+
+  assert.equal(config.discovery.enabled, false);
+  assert.equal(config.discovery.maxConcurrency, 4);
+  assert.equal(config.discovery.maxResponseBytes, 1048576);
+  assert.equal(config.discovery.userAgent, 'TestBot/1.0');
+  assert.deepEqual(config.discovery.fundingFeeds, [
+    { name: 'techcrunch', url: 'https://techcrunch.com/feed/' },
+    { name: 'other', url: 'https://example.com/rss' },
+  ]);
+});
+
+test('invalid feed entries are ignored rather than failing startup', () => {
+  const config = parseConfig({ ...validEnv, FUNDING_FEED_URLS: 'bad=not-a-url,file=file:///etc/passwd,ok=https://ok.test/feed' });
+  assert.deepEqual(config.discovery.fundingFeeds, [{ name: 'ok', url: 'https://ok.test/feed' }]);
+});
+
+test('rejects out-of-range discovery settings', () => {
+  assert.throws(
+    () => parseConfig({ ...validEnv, DISCOVERY_MAX_CONCURRENCY: '99' }),
+    (error) => error instanceof ConfigurationError && /DISCOVERY_MAX_CONCURRENCY/.test(error.message),
+  );
 });
 
 test('parses AI and RAG overrides', () => {

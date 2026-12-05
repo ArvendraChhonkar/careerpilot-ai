@@ -1,12 +1,12 @@
 # CareerPilot AI
 
-CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers.
+CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers. Phase 5 adds a startup and job discovery engine: funding RSS ingestion with source evidence, Greenhouse/Lever/Ashby job sync with freshness tracking, and a PostgreSQL-backed worker.
 
 ## Current scope
 
-**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), and the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)).
+**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)), and the startup/job discovery engine (see [Discovery engine](#discovery-engine-startups-and-jobs)).
 
-**Not implemented yet:** frontend functionality, job or startup discovery, matching, resume generation, email, Redis, or queue workers. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
+**Not implemented yet:** frontend functionality, job matching and scoring, resume generation, email, or a resume-specific queue beyond the discovery worker. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
 
 ## Prerequisites
 
@@ -37,6 +37,7 @@ careerpilot-ai/
 │   │   │   ├── github/         # public repository import
 │   │   │   ├── shared/         # ownership-scoped repo/controller/router factories
 │   │   │   ├── ai/             # gateway, settings/consent, routes
+│   │   │   ├── discovery/      # runs, funding RSS, ATS adapters, SSRF-safe fetch, worker
 │   │   │   ├── rag/            # sources, chunking, indexing, retrieval, prompts
 │   │   │   └── knowledge-base.js
 │   │   ├── providers/
@@ -45,7 +46,8 @@ careerpilot-ai/
 │   │   ├── routes/health.js    # /api/health and /api/ready
 │   │   ├── utils/              # logger, HttpError, safe-user, profile completion
 │   │   ├── app.js              # builds and exports the Express app
-│   │   └── server.js           # process startup and graceful shutdown
+│   │   ├── server.js           # process startup and graceful shutdown
+│   │   └── worker.js           # discovery worker entry point (npm run worker)
 │   ├── tests/
 │   │   ├── unit/               # no database needed (in-memory Prisma fakes)
 │   │   │   └── fixtures/       # generated PDF/DOCX samples
@@ -92,7 +94,7 @@ Apply the checked-in migrations to the local database:
 npm run db:deploy
 ```
 
-Four migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, and the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index). The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
+Five migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index), and the Phase 5 discovery tables. The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
 
 Start the API in development mode:
 
@@ -219,6 +221,17 @@ docker compose down -v
 | `RAG_TOP_K` | No | 1–20; default `5` |
 | `RAG_MIN_SIMILARITY` | No | 0–1; default `0` |
 | `RAG_MAX_CONTEXT_CHARS` | No | 1000–100000; default `12000` |
+| `DISCOVERY_ENABLED` | No | Default `true`; `false` stops the worker |
+| `DISCOVERY_MAX_CONCURRENCY` | No | 1–10; default `2` |
+| `DISCOVERY_REQUEST_TIMEOUT_MS` | No | 1000–120000; default `15000` |
+| `DISCOVERY_MAX_REDIRECTS` | No | 0–10; default `3` |
+| `DISCOVERY_MAX_RESPONSE_BYTES` | No | Default 5 MiB |
+| `DISCOVERY_MAX_RETRIES` | No | 0–10; default `3` |
+| `DISCOVERY_WORKER_POLL_INTERVAL_MS` | No | 250–60000; default `2000` |
+| `DISCOVERY_LEASE_DURATION_MS` | No | 10000–600000; default `60000` |
+| `DISCOVERY_DEFAULT_FUNDING_WINDOW_DAYS` | No | 1–365; default `90` |
+| `DISCOVERY_USER_AGENT` | No | Sent on every outbound fetch |
+| `FUNDING_FEED_URLS` | No | `name=url` pairs, comma separated; empty means no sources |
 
 Invalid configuration stops the process with exit code 1 and a message naming the failing setting (never echoing the value). CORS is credentialed but only for exact allowlisted origins and never a wildcard. Request logs include the method, path without query string, request ID, and response status only; request bodies, cookies, authorization headers, and query values are not logged. Production error responses contain no stack traces or internal error details.
 
@@ -477,6 +490,119 @@ curl -i -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: appli
   -d '{"question":"Which of my projects suit a computer vision internship?"}' \
   http://localhost:3000/api/knowledge/ask
 ```
+
+## Discovery engine (startups and jobs)
+
+Phase 5 adds a source-driven discovery engine. It **collects** opportunities; it does not score or personalise them (Phase 6).
+
+```
+POST /api/discovery/runs  →  DiscoveryRun (QUEUED)
+                                     ↓  claimed with FOR UPDATE SKIP LOCKED
+                              npm run worker
+                                     ↓
+        funding RSS ────────────────┤
+        ATS boards (GH/Lever/Ashby) ─┤→ Startup → FundingEvent + Evidence, Job
+                                     ↓
+                    GET /api/startups · /api/jobs · /api/funding
+```
+
+### Running it
+
+The API queues a run and returns immediately; a separate worker process does the network work.
+
+```bash
+# terminal 1
+cd server && npm run worker
+
+# terminal 2 — queue a run
+curl -X POST http://localhost:3000/api/discovery/runs \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"fundingWindowDays": 30, "locations": ["India"], "syncJobs": true}'
+
+# poll it
+curl -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:3000/api/discovery/runs
+```
+
+`npm run worker -- --once` drains the queue and exits, which is useful for a cron-style run on a small machine.
+
+### Funding feeds
+
+Configured with `FUNDING_FEED_URLS` as `name=url` pairs. Feeds are read with a **dependency-free** RSS/Atom parser; no feed is assumed to exist. Each item is stored as a `SourceItem` before any extraction, keyed by a hash of its canonical URL so re-runs never duplicate an article.
+
+Extraction is **deterministic pattern matching**, not inference. Company, round, amount, currency and investors are each matched from the article text or left null; the model is never asked to guess. The article date is stored as a **proxy** for the funding date with `dateIsProxy: true`, because an announcement date and a publication date are not the same thing.
+
+**Verification status** is deliberately conservative:
+
+| Status | Meaning |
+| --- | --- |
+| `PENDING` | One article; not independently confirmed |
+| `VERIFIED` | Two or more independent sources report the same round |
+| `NEEDS_REVIEW` | Funding-looking item whose company could not be identified |
+| `REJECTED` | Set by a reviewer |
+
+Every event links to `FundingEvidence` rows holding the excerpt and source URL, so any figure can be traced back to its article. No AI provider is required for ingestion; if one is unavailable, nothing is lost, because items are stored first.
+
+### ATS integrations
+
+| Provider | Endpoint | Notes |
+| --- | --- | --- |
+| Greenhouse | `/v1/boards/{token}/jobs?content=true` | global and EU hosts |
+| Lever | `/v0/postings/{site}?mode=json` | global and EU hosts, `skip`/`limit` paging |
+| Ashby | `/posting-api/job-board/{board}` | only `isListed` postings are kept |
+
+All three map into one normalized job shape validated by Zod. Two field quirks were handled deliberately after checking live payloads:
+
+- **Ashby's `isRemote` is not the work mode.** On a live board it is true for ~92% of postings including hybrid and on-site roles, because it means "remote eligible". `workplaceType` is authoritative.
+- **Greenhouse dates and content** arrive as `first_published` and HTML-escaped `content`; both are normalized.
+
+### Job freshness
+
+A job is `OPEN` only because it was **just seen in a successful, complete fetch**.
+
+| Situation | Effect |
+| --- | --- |
+| Fetch fails, times out or is rate limited | Status untouched — nothing is closed |
+| Response is incomplete (fewer jobs than the provider reports) | Missing count not incremented |
+| Job absent from N complete syncs | `STALE`, then `CLOSED` after more |
+| Job reappears | Back to `OPEN`, counter reset |
+
+`GET /api/jobs` returns only `OPEN` jobs by default and always includes `lastVerifiedAt`, so a client can show how fresh a listing is. A stale job is never described as confirmed open.
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/discovery/runs` | Queue a run (202; reuses an active run with 200) |
+| GET | `/api/discovery/runs` | List the caller's runs |
+| GET | `/api/discovery/runs/:id` | Run status and counters |
+| POST | `/api/discovery/runs/:id/cancel` | Cooperative cancel |
+| GET | `/api/discovery/sources` | Configured feeds and health |
+| GET | `/api/discovery/source-status` | Health summary |
+| POST | `/api/discovery/startups` | Add a startup manually (**ADMIN**) |
+| GET | `/api/startups` | Search; filters: `industry`, `location`, `fundingStage`, `fundedSince`, `verificationStatus` |
+| GET | `/api/startups/:id` · `/funding` · `/jobs` | Detail with funding and jobs |
+| GET | `/api/jobs` | Filters: `search`, `company`, `location`, `employmentType`, `workMode`, `status`, `atsProvider`, `publishedSince` |
+| GET | `/api/jobs/:id` · `/saved` | Detail; the caller's saved jobs |
+| POST / PATCH / DELETE | `/api/jobs/:id/save` | Save, annotate, remove |
+| GET | `/api/funding` · `/api/funding/:id` | Funding events with evidence |
+
+Runs and saved jobs are private per user; startups, jobs and funding are shared public records with no user data attached.
+
+### Security
+
+- **SSRF protection** on every outbound fetch: only http/https, credentials in URLs rejected, loopback/private/link-local/metadata addresses blocked, DNS resolution checked against **every** returned address (so a name pointing at both a public and a private IP is refused), redirects re-validated per hop and capped, response size and timeouts bounded.
+- IPv4-mapped IPv6 forms (`::ffff:127.0.0.1`, Node's canonical `::ffff:7f00:1`) and bracketed IPv6 literals are unwrapped before checking.
+- Stored job HTML is sanitized (scripts, iframes, event handlers and `javascript:` URLs removed); the text version is stored separately.
+- Discovery runs and saves require authentication; manual startup entry requires `ADMIN`. All SQL is parameterised.
+
+### Known limitations
+
+- Only public sources with documented APIs are used. This does **not** discover "all" startups or jobs, and deliberately avoids LinkedIn, authenticated sources, and anything requiring CAPTCHA bypass.
+- No generic career-page scraper yet: jobs are collected from Greenhouse, Lever and Ashby boards. Companies on other ATS platforms will need an adapter.
+- Startup enrichment (finding a careers URL from a company homepage) is not automated in this phase; a startup gets a board only when one is known or set manually.
+- The frontend is deferred; the API is complete and tested.
+- Funding extraction is pattern-based. Real headlines with unusual phrasing land in `NEEDS_REVIEW` rather than being guessed at.
+- Cross-instance exclusion relies on `FOR UPDATE SKIP LOCKED`; there is no Redis, by design for this phase.
 
 ## Troubleshooting
 
