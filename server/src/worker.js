@@ -5,43 +5,73 @@ import { createLogger } from './utils/logger.js';
 import { safeErrorDiagnostic } from './utils/error-diagnostics.js';
 import { createDiscoveryModule } from './modules/discovery/index.js';
 import { createDiscoveryWorker } from './modules/discovery/worker.js';
+import { createAIModule } from './modules/ai/index.js';
+import { createMatchingModule } from './modules/matching/index.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // Standalone discovery worker. Runs in its own process so a long crawl never
 // blocks the API, and can be stopped independently of it.
 //
-//   npm run worker
-//   npm run worker -- --once     # drain the queue, then exit
+//   npm run worker                     # both discovery and matching
+//   npm run worker -- --only=matching  # matching only
+//   npm run worker -- --only=discovery # discovery only
+//   npm run worker -- --once           # drain the queue, then exit
 export async function main(argv = process.argv.slice(2)) {
   const config = parseConfig();
   const logger = createLogger({ level: config.logLevel });
   const once = argv.includes('--once');
-
-  if (!config.discovery.enabled) {
-    logger.warn('Discovery is disabled (DISCOVERY_ENABLED=false); worker exiting.');
-    return;
-  }
+  const onlyArg = argv.find((arg) => arg.startsWith('--only='));
+  const only = onlyArg ? onlyArg.split('=')[1] : 'all';
+  const runDiscovery = only === 'all' || only === 'discovery';
+  const runMatching = only === 'all' || only === 'matching';
 
   const prisma = new PrismaClient({ log: config.nodeEnv === 'development' ? ['warn', 'error'] : ['error'] });
-  const discovery = createDiscoveryModule({ prisma, config, logger });
 
-  const worker = createDiscoveryWorker({
-    repository: discovery.repository,
-    runService: discovery.runService,
-    logger,
-    pollIntervalMs: config.discovery.workerPollIntervalMs,
-    leaseDurationMs: config.discovery.leaseDurationMs,
-    maxAttempts: config.discovery.maxRetries,
-  });
+  const workers = [];
+
+  if (runDiscovery && config.discovery.enabled) {
+    const discovery = createDiscoveryModule({ prisma, config, logger });
+    workers.push(createDiscoveryWorker({
+      repository: discovery.repository,
+      runService: discovery.runService,
+      logger,
+      pollIntervalMs: config.discovery.workerPollIntervalMs,
+      leaseDurationMs: config.discovery.leaseDurationMs,
+      maxAttempts: config.discovery.maxRetries,
+    }));
+  }
+
+  if (runMatching && config.matching?.enabled) {
+    // Matching reuses the AI gateway for explanations; the engine itself is
+    // deterministic and works with no provider available.
+    const ai = createAIModule({ prisma, config, logger });
+    const matching = createMatchingModule({
+      prisma,
+      config,
+      logger,
+      aiService: ai.aiService,
+      settingsService: ai.settingsService,
+      retrievalService: ai.retrievalService,
+    });
+    workers.push(matching.createWorker({
+      pollIntervalMs: config.matching.pollIntervalMs,
+      leaseDurationMs: config.matching.leaseDurationMs,
+    }));
+  }
+
+  if (workers.length === 0) {
+    logger.warn('No worker is enabled for the requested mode; exiting.');
+    return;
+  }
 
   let shuttingDown = false;
   const stop = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    logger.info({ signal }, 'Worker shutting down');
+    logger.info({ signal, workers: workers.length }, 'Worker shutting down');
     try {
-      // Finishes the current run, then stops polling.
-      await worker.stop();
+      // Each worker finishes its current run, then stops polling.
+      await Promise.all(workers.map((worker) => worker.stop()));
     } finally {
       await prisma.$disconnect();
     }
@@ -53,10 +83,12 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     await prisma.$connect();
     if (once) {
-      const processed = await worker.drain({ max: 50 });
+      // Drain sequentially: two workers racing for the same GPU is pointless.
+      let processed = 0;
+      for (const worker of workers) processed += await worker.drain({ max: 50 });
       logger.info({ processed }, 'Worker drained the queue');
     } else {
-      await worker.start();
+      await Promise.all(workers.map((worker) => worker.start()));
     }
   } catch (error) {
     logger.fatal(safeErrorDiagnostic(error), 'Worker failed');

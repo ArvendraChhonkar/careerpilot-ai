@@ -52,6 +52,10 @@ model User {
   savedJobs         SavedJob[]
   discoveryRuns     DiscoveryRun[]
 
+  // Phase 6 — matching
+  matchingRuns      MatchingRun[]
+  jobMatches        JobMatch[]
+
   @@index([createdAt])
 }
 
@@ -791,6 +795,8 @@ model Job {
 
   startup   Startup    @relation(fields: [startupId], references: [id], onDelete: Cascade)
   savedJobs SavedJob[]
+  matches   JobMatch[]
+  requirementProfile JobRequirementProfile?
 
   // A job is unique per company and provider by its external identifier.
   @@unique([startupId, atsProvider, externalId])
@@ -859,4 +865,176 @@ model DiscoveryRun {
   @@index([userId, createdAt])
   @@index([status, nextAttemptAt])
   @@index([leaseExpiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — job matching
+// ---------------------------------------------------------------------------
+
+enum RequirementImportance {
+  REQUIRED
+  PREFERRED
+}
+
+enum ExtractionMethod {
+  DETERMINISTIC
+  AI
+  HYBRID
+}
+
+enum ExtractionStatus {
+  PENDING
+  EXTRACTED
+  FAILED
+  NEEDS_REVIEW
+}
+
+enum MatchBand {
+  EXCELLENT
+  STRONG
+  MODERATE
+  WEAK
+  UNSUITABLE
+}
+
+enum MatchConfidence {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum EligibilityStatus {
+  ELIGIBLE
+  POTENTIAL_ISSUE
+  NOT_ELIGIBLE
+  UNKNOWN
+}
+
+enum RetrievalMode {
+  SEMANTIC
+  STRUCTURED_FALLBACK
+  NONE
+}
+
+enum MatchFeedbackValue {
+  INTERESTED
+  DISMISSED
+  VIEWED
+}
+
+enum MatchRunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+  CANCELLED
+}
+
+// Cached structured requirements for one job description. Reused until the
+// description's content hash changes or the parser version is bumped, so an
+// LLM is never called twice for unchanged text.
+model JobRequirementProfile {
+  id                String           @id @default(uuid()) @db.Uuid
+  jobId             String           @unique @db.Uuid
+  sourceContentHash String           @db.VarChar(64)
+  parserVersion     String           @db.VarChar(20)
+  extractionMethod  ExtractionMethod
+  provider          String?          @db.VarChar(40)
+  model             String?          @db.VarChar(120)
+  // Validated structure: required/preferred skills, education, domain signals.
+  requirements      Json
+  confidence        Int              @default(0)
+  status            ExtractionStatus @default(PENDING)
+  extractedAt       DateTime         @default(now()) @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @db.Timestamptz(3)
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([sourceContentHash])
+  @@index([status])
+}
+
+// One user's matching pass. Results are attached to the run so history is kept.
+model MatchingRun {
+  id     String         @id @default(uuid()) @db.Uuid
+  userId String         @db.Uuid
+  status MatchRunStatus @default(QUEUED)
+  filters Json          @default("{}")
+  options Json          @default("{}")
+
+  leaseOwner     String?   @db.VarChar(120)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @db.Timestamptz(3)
+  cancelRequestedAt DateTime? @db.Timestamptz(3)
+
+  totalJobs     Int @default(0)
+  processedJobs Int @default(0)
+  matchedJobs   Int @default(0)
+  failedJobs    Int @default(0)
+  lastErrorCode String? @db.VarChar(60)
+
+  algorithmVersion String @db.VarChar(20) @default("v1")
+
+  startedAt   DateTime? @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+
+  user   User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  matches JobMatch[]
+
+  @@index([userId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([leaseExpiresAt])
+}
+
+// The deterministic result of scoring one job for one user. The numerical score
+// is produced by application code only; `explanation` is supplementary prose.
+model JobMatch {
+  id             String @id @default(uuid()) @db.Uuid
+  matchingRunId  String @db.Uuid
+  userId         String @db.Uuid
+  jobId          String @db.Uuid
+
+  matchScore       Int
+  matchBand        MatchBand
+  matchConfidence  MatchConfidence
+  eligibilityStatus EligibilityStatus
+
+  // Component scores and their weights, for display and debugging.
+  scoreBreakdown   Json
+  matchedSkills    Json
+  notEvidencedSkills Json
+  relevantProjects Json
+  relevantExperience Json
+  educationEvidence Json
+  preferenceAlignment Json
+
+  explanation String? @db.Text
+  citations   Json    @default("[]")
+  retrievalMode RetrievalMode @default(NONE)
+
+  algorithmVersion   String @db.VarChar(20)
+  // Hashes let a later run detect that a cached match is still valid.
+  profileFingerprint String @db.VarChar(64)
+  jobFingerprint     String @db.VarChar(64)
+
+  feedback     MatchFeedbackValue?
+  feedbackAt   DateTime? @db.Timestamptz(3)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  run    MatchingRun @relation(fields: [matchingRunId], references: [id], onDelete: Cascade)
+  job    Job         @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  // One result per job per run.
+  @@unique([matchingRunId, jobId])
+  @@index([userId, matchScore])
+  @@index([userId, feedback])
+  @@index([jobId])
 }

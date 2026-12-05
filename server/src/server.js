@@ -6,6 +6,7 @@ import { createAuthModule } from './modules/auth/index.js';
 import { createKnowledgeBaseModule } from './modules/knowledge-base.js';
 import { createAIModule } from './modules/ai/index.js';
 import { createDiscoveryModule } from './modules/discovery/index.js';
+import { createMatchingModule } from './modules/matching/index.js';
 import { createKnowledgeRateLimiters } from './modules/shared/rate-limiters.js';
 import { createGitHubClient } from './modules/github/github-client.js';
 import { LocalStorageProvider } from './providers/storage/local-storage.js';
@@ -52,6 +53,8 @@ export async function main() {
   const storage = new LocalStorageProvider({ rootDirectory: config.storageRoot });
   const githubClient = createGitHubClient({ token: config.githubToken });
 
+  const ai = createAIModule({ prisma, config, logger });
+
   const app = createApp({
     config,
     logger,
@@ -65,8 +68,17 @@ export async function main() {
         rateLimiters: createKnowledgeRateLimiters(),
         logger,
       }),
-      ai: createAIModule({ prisma, config, logger }),
+      ai,
       discovery: createDiscoveryModule({ prisma, config, logger }),
+      matching: createMatchingModule({
+        prisma,
+        config,
+        logger,
+        // Matching reuses the Phase 4 gateway and retrieval, read-only.
+        aiService: ai.aiService,
+        settingsService: ai.settingsService,
+        retrievalService: ai.retrievalService,
+      }),
     },
   });
   const lifecycle = createServerLifecycle({ app, prisma, port: config.port, logger });

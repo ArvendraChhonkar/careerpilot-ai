@@ -114,6 +114,17 @@ const envSchema = z.object({
   // Comma-separated "name=url" pairs. Empty means no feeds are configured and
   // discovery runs report NO_SOURCES rather than failing.
   FUNDING_FEED_URLS: z.string().default(''),
+
+  // --- Matching (Phase 6) ---
+  MATCHING_ENABLED: booleanFromEnvTrue,
+  MATCHING_MAX_JOBS_PER_RUN: z.string().regex(/^\d+$/).default('50').transform(Number)
+    .pipe(z.number().int().min(1).max(200)),
+  MATCHING_MAX_EXPLANATIONS: z.string().regex(/^\d+$/).default('5').transform(Number)
+    .pipe(z.number().int().min(0).max(20)),
+  MATCHING_LEASE_DURATION_MS: z.string().regex(/^\d+$/).default('60000').transform(Number)
+    .pipe(z.number().int().min(10000).max(600000)),
+  MATCHING_WORKER_POLL_INTERVAL_MS: z.string().regex(/^\d+$/).default('2000').transform(Number)
+    .pipe(z.number().int().min(250).max(60000)),
 });
 
 export class ConfigurationError extends Error {
@@ -183,6 +194,13 @@ export function parseConfig(source = process.env) {
       defaultFundingWindowDays: result.data.DISCOVERY_DEFAULT_FUNDING_WINDOW_DAYS,
       userAgent: result.data.DISCOVERY_USER_AGENT,
       fundingFeeds: parseFundingFeeds(result.data.FUNDING_FEED_URLS),
+    }),
+    matching: Object.freeze({
+      enabled: result.data.MATCHING_ENABLED,
+      maxJobsPerRun: result.data.MATCHING_MAX_JOBS_PER_RUN,
+      maxExplanations: result.data.MATCHING_MAX_EXPLANATIONS,
+      leaseDurationMs: result.data.MATCHING_LEASE_DURATION_MS,
+      pollIntervalMs: result.data.MATCHING_WORKER_POLL_INTERVAL_MS,
     }),
   });
 }

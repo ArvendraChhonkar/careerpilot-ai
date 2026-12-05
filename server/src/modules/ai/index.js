@@ -136,6 +136,8 @@ export function createAIModule({
     ragService,
     settingsService,
     indexingService,
+    // Exposed so the matching engine can reuse Phase 4 retrieval directly.
+    retrievalService,
     router: (deps) => createAIRouter({ controller, ...deps }),
     knowledgeRouter: (deps) => createKnowledgeRouter({
       controller,

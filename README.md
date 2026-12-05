@@ -1,12 +1,12 @@
 # CareerPilot AI
 
-CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers. Phase 5 adds a startup and job discovery engine: funding RSS ingestion with source evidence, Greenhouse/Lever/Ashby job sync with freshness tracking, and a PostgreSQL-backed worker.
+CareerPilot AI is a modular-monolith backend for a multi-user job and internship discovery and application-assistance platform. Phase 1 provides the tested Express foundation (PostgreSQL with pgvector, Prisma migrations, configuration validation, structured logging, health/readiness probes); Phase 2 adds secure multi-user authentication; Phase 3 adds the user knowledge base — profiles, education, skills, projects, experience, achievements, certifications, publications, career preferences, document storage/extraction and GitHub import. Phase 4 adds the provider-neutral AI gateway (Ollama local, Gemini cloud) and a user-scoped pgvector retrieval layer with grounded, cited answers. Phase 5 adds a startup and job discovery engine: funding RSS ingestion with source evidence, Greenhouse/Lever/Ashby job sync with freshness tracking, and a PostgreSQL-backed worker. Phase 6 adds deterministic, explainable job matching against each user's knowledge base.
 
 ## Current scope
 
-**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)), and the startup/job discovery engine (see [Discovery engine](#discovery-engine-startups-and-jobs)).
+**Implemented:** backend foundation, authentication (registration, login, short-lived access JWTs, rotating HTTP-only refresh cookies, logout, rate limiting, `GET /api/users/me`), the user knowledge base (see [Knowledge base](#knowledge-base)), the AI gateway with RAG (see [AI gateway and retrieval](#ai-gateway-and-retrieval-rag)), the startup/job discovery engine (see [Discovery engine](#discovery-engine-startups-and-jobs)), and job matching (see [Job matching engine](#job-matching-engine)).
 
-**Not implemented yet:** frontend functionality, job matching and scoring, resume generation, email, or a resume-specific queue beyond the discovery worker. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
+**Not implemented yet:** frontend functionality, resume generation, contact discovery, email, and automatic applications. The client directory is only a placeholder. PostgreSQL is the only required container; the API and its file storage run on the host.
 
 ## Prerequisites
 
@@ -94,7 +94,7 @@ Apply the checked-in migrations to the local database:
 npm run db:deploy
 ```
 
-Five migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index), and the Phase 5 discovery tables. The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
+Six migrations run in order: the Phase 1 pgvector extension (`CREATE EXTENSION IF NOT EXISTS vector`), the Phase 2 authentication tables (`User`, `RefreshToken`, `UserRole`), the Phase 3 knowledge-base tables, the Phase 4 AI settings plus `KnowledgeChunk` (with a hand-written `vector(768)` column and HNSW cosine index), the Phase 5 discovery tables, and the Phase 6 matching tables. The vector extension is enabled now without inventing future domain models; Prisma manages ordinary relational schema changes, while vector-specific operations can later use reviewed raw SQL where needed.
 
 Start the API in development mode:
 
@@ -603,6 +603,120 @@ Runs and saved jobs are private per user; startups, jobs and funding are shared 
 - The frontend is deferred; the API is complete and tested.
 - Funding extraction is pattern-based. Real headlines with unusual phrasing land in `NEEDS_REVIEW` rather than being guessed at.
 - Cross-instance exclusion relies on `FOR UPDATE SKIP LOCKED`; there is no Redis, by design for this phase.
+
+## Job matching engine
+
+Phase 6 scores discovered jobs against a user's knowledge base. The **numerical score is produced only by deterministic application code**; an LLM may add prose, never the number.
+
+```
+POST /api/matching/runs  →  MatchingRun (QUEUED)
+                                  ↓  claimed with FOR UPDATE SKIP LOCKED
+                           npm run worker -- --only=matching
+                                  ↓
+      candidate jobs → cached requirement profile → deterministic score
+                     → eligibility → optional retrieval → top-N explanations
+                                  ↓
+                         JobMatch (+ breakdown, citations)
+```
+
+### The score
+
+Six weighted components, configured once in `matching/scoring/scoring.config.js`:
+
+| Component | Weight |
+| --- | --- |
+| Required skill coverage | 35% |
+| Preferred skill coverage | 10% |
+| Relevant project evidence | 20% |
+| Relevant experience | 15% |
+| Education alignment | 10% |
+| Career preference alignment | 10% |
+
+Each component scores 0–1. The final score is the weighted mean **across applicable components only**, scaled to 0–100:
+
+```
+S = ( Σ wᵢsᵢ ) / ( Σ wᵢ over applicable i ) × 100
+```
+
+A component that cannot be evaluated (no preferred skills listed, no education requirement, no preferences) is excluded and its weight redistributed. It is never counted as zero — otherwise a job that simply does not mention a preference would unfairly cap the score at 90.
+
+**Worked example.** A job requires Python, PyTorch, Computer Vision, CNN architectures and medical imaging. The user has Python and PyTorch as declared skills, plus a project that uses PyTorch and mentions medical imaging:
+
+- required skills = (1.0 + 1.0 + 0 + 0 + 0.7) / 5 = **0.54**
+- projects = one relevant project at 0.6 relevance, divided by max(3, 1) = **0.20**
+- experience, education and preferences absent → excluded
+- applicable weights = 0.35 + 0.20 = **0.55**
+- score = (0.35 × 0.54 + 0.20 × 0.20) / 0.55 = 0.416 → **42 / 100**, band `WEAK`
+
+These figures are what the implementation returns for this scenario, checked directly against `scoreJob` rather than derived by hand.
+
+Confidence is computed separately and describes how much information the score rests on — a 47 from a detailed profile and a full job description is `HIGH`; a 47 from two skills and a one-line description is `LOW`. **A match score is profile-to-job alignment. It is not the probability of an interview or an offer.**
+
+If nothing in the profile addresses any requested requirement, the result is `dataSufficient: false` rather than `0` — "we cannot judge" is not "you match poorly".
+
+### Evidence and wording
+
+Skills are matched through a **curated alias table** (Kubernetes=k8s, PyTorch=torch) with exact normalised comparison. There is **no fuzzy matching**: Python ≠ Java, React ≠ React Native, TensorFlow ≠ PyTorch. Each match records evidence strength:
+
+| Evidence | Strength |
+| --- | --- |
+| Declared skill | 1.00 |
+| Experience technology / certification | 0.90 |
+| Project technology | 0.85 |
+| Experience responsibility / project contribution | 0.80 |
+| Publication / confirmed GitHub language | 0.75 |
+| Domain concept inferred from project prose | ≤0.70 |
+| Unconfirmed imported repository data | 0 (not evidence) |
+
+Missing skills are reported as **`NOT_EVIDENCED_IN_PROFILE`**, never "you do not have this skill": the system knows what the profile says, not what the person can do.
+
+### Eligibility
+
+Evaluated separately from the score, with four outcomes — `ELIGIBLE`, `POTENTIAL_ISSUE`, `NOT_ELIGIBLE`, `UNKNOWN` — and an explicit evidence line for each check. A missing education record is `UNKNOWN`, not `NOT_ELIGIBLE`. Soft preference mismatches never disqualify. Visa status, work authorisation and citizenship are **never** inferred.
+
+### Requirement extraction
+
+Deterministic first: headings ("Requirements" vs "Preferred") decide importance, each skill keeps the line it came from, and **every excerpt is checked against the source text** — a fabricated requirement is dropped. Results are cached by description hash and parser version, so an unchanged job is never re-processed. AI extraction is optional and only supplements thin descriptions.
+
+### Retrieval
+
+`retrievalMode` is always reported: `SEMANTIC` when Phase 4 vector search actually ran, `STRUCTURED_FALLBACK` when it did not. Matching works fully without embeddings — this machine has no embedding model installed, so structured fallback is the normal path here.
+
+### Explanations
+
+The model receives the computed score and is told not to change it; any other number it writes is rewritten to the real one, citations it invents are dropped, and sentences claiming a project the user does not have are removed. If the provider fails, a deterministic explanation built from the breakdown is used instead. **The score never depends on AI success.**
+
+### Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/matching/runs` | Queue a run (202; reuses an active run with 200) |
+| GET | `/api/matching/runs` · `/runs/:id` | List / read runs |
+| POST | `/api/matching/runs/:id/cancel` | Cooperative cancel |
+| GET | `/api/matches` | Ranked results; filters: `minScore`, `band`, `eligibility`, `employmentType`, `location`, `startupId`, `feedback`; `sort=score\|publishedAt` |
+| GET | `/api/matches/:id` | One result with breakdown and citations |
+| PATCH | `/api/matches/:id/feedback` | `INTERESTED` / `DISMISSED` / `VIEWED` |
+
+Closed jobs are never matched; `STALE` only with `includeStale: true`. Every result carries the job's `status` and `lastVerifiedAt`. Feedback is stored and **never** re-scores.
+
+### Try it
+
+```bash
+curl -X POST http://localhost:3000/api/matching/runs \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"filters":{"employmentTypes":["INTERNSHIP"]},"options":{"maxJobs":25,"maxExplanations":3}}'
+
+npm run worker -- --only=matching        # in another terminal
+
+curl -H "Authorization: Bearer $ACCESS_TOKEN" 'http://localhost:3000/api/matches?minScore=40'
+```
+
+### Known limitations
+
+- Requirement extraction is pattern-based; unusual phrasing lands as fewer requirements, lowering confidence rather than inventing detail.
+- Education alignment compares degree level and field text; it does not model equivalent qualifications.
+- Semantic retrieval is unverified end-to-end on this machine (no embedding model), so matching has only been exercised through structured fallback.
+- Gemini explanations were never called with a real key; the Ollama path was verified live.
 
 ## Troubleshooting
 

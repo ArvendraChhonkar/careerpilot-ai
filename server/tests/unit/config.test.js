@@ -75,7 +75,31 @@ test('parses a complete environment into typed configuration', () => {
       userAgent: 'CareerPilotBot/1.0 (+https://github.com/ArvendraChhonkar/careerpilot-ai)',
       fundingFeeds: [],
     },
+    matching: {
+      enabled: true,
+      maxJobsPerRun: 50,
+      maxExplanations: 5,
+      leaseDurationMs: 60000,
+      pollIntervalMs: 2000,
+    },
   });
+});
+
+test('parses matching settings', () => {
+  const config = parseConfig({
+    ...validEnv,
+    MATCHING_ENABLED: 'false',
+    MATCHING_MAX_JOBS_PER_RUN: '25',
+    MATCHING_MAX_EXPLANATIONS: '0',
+  });
+  assert.equal(config.matching.enabled, false);
+  assert.equal(config.matching.maxJobsPerRun, 25);
+  assert.equal(config.matching.maxExplanations, 0);
+
+  assert.throws(
+    () => parseConfig({ ...validEnv, MATCHING_MAX_JOBS_PER_RUN: '9999' }),
+    (error) => error instanceof ConfigurationError && /MATCHING_MAX_JOBS_PER_RUN/.test(error.message),
+  );
 });
 
 test('parses discovery settings and funding feeds', () => {

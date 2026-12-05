@@ -164,16 +164,31 @@ failed or partial fetch. Remaining open items are intentional:
 
 ## 7. Job Matching — Phase 6
 
-- [ ] Job requirements normalized into skills/criteria
-- [ ] User profile features assembled for matching
-- [ ] Relevant projects retrieved
-- [ ] Deterministic configurable scoring model
-- [ ] Score breakdown displayed
-- [ ] Strengths and skill gaps explained
-- [ ] Unknown requirements marked as unknown
-- [ ] AI explanation grounded in source data
-- [ ] Save/dismiss/shortlist actions
-- [ ] Match results cached or persisted safely per user
+- [x] Job requirements normalized into skills/criteria
+- [x] User profile features assembled for matching
+- [x] Relevant projects retrieved
+- [x] Deterministic configurable scoring model
+- [x] Score breakdown displayed
+- [x] Strengths and skill gaps explained
+- [x] Unknown requirements marked as unknown
+- [x] AI explanation grounded in source data
+- [x] Save/dismiss/shortlist actions
+- [x] Match results cached or persisted safely per user
+
+**Phase 6 notes.** All matching items are implemented and tested: deterministic weighted scoring
+with weight redistribution, evidence-strength classification, eligibility separate from the score,
+requirement extraction cached by content hash, retrieval with an explicit `STRUCTURED_FALLBACK`
+mode, AI explanations that cannot alter the score, and per-user persistence with feedback that does
+not re-score. Matching is exercised through the PostgreSQL worker.
+
+Two limits are recorded rather than glossed over:
+
+- **Semantic matching is unverified end-to-end.** No embedding model is installed on the development
+  machine, so every live run used structured fallback. The semantic path is unit-tested with a fake
+  retriever but has never run against real embeddings.
+- **Gemini explanations are unverified.** The Ollama explanation path was verified live; the Gemini
+  adapter has never been called with a real key.
+
 
 ## 8. Contact Discovery and Verification — Phase 8A
 

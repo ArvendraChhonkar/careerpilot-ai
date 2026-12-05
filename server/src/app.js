@@ -95,6 +95,12 @@ export function createApp({ config, logger, checkDatabase, auth }) {
       app.use('/api/jobs', routers.jobs);
       app.use('/api/funding', routers.funding);
     }
+
+    if (auth.matching) {
+      // Matching reads the caller's profile and jobs; the router authenticates
+      // and creating a run is rate-limited.
+      app.use('/api/matching', auth.matching.router({ authenticate }));
+    }
   }
 
   app.use(notFoundHandler);

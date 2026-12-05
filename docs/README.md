@@ -31,7 +31,7 @@ Deferred, recorded rather than skipped silently:
   verified records.
 - User-facing data export and account deletion endpoints. Database cascades are in place and
   covered by integration tests.
-- RAG, embeddings and AI generation (delivered in Phase 4), plus job matching and email — see below.
+- RAG, embeddings and AI generation (delivered in Phase 4), job matching (delivered in Phase 6), plus email — see below.
 
 ## Phase 4 status (AI Gateway and RAG)
 
@@ -91,4 +91,38 @@ Not verified, and recorded rather than assumed:
 - Scheduled/periodic refresh is not wired up (manual trigger and worker only).
 - Automatic careers-page discovery from a company homepage is not implemented.
 - Company identity resolution is exact-match only; no fuzzy merging.
+
+
+## Phase 6 status (Job Matching)
+
+Implemented and verified:
+
+- Deterministic weighted scoring over six components, with N/A components excluded and their
+  weight redistributed rather than scored as zero.
+- Evidence-strength classification; declared skills outrank project and inferred evidence, and
+  unconfirmed imported repository data never counts.
+- Curated alias matching with exact normalised comparison and no fuzzy matching.
+- Requirement extraction from description text, cached by content hash and parser version, with
+  every excerpt validated against the source.
+- Eligibility evaluated separately from the score, with four states and per-check evidence.
+- Retrieval with an explicit `SEMANTIC` / `STRUCTURED_FALLBACK` mode.
+- AI explanations that cannot change the score, drop invented citations, and remove claims about
+  projects the user does not have; deterministic fallback when no provider is available.
+- PostgreSQL-backed matching worker reusing the discovery worker's lease design.
+
+Verified against real infrastructure and a real model:
+
+- All six migrations applied to a fresh PostgreSQL with pgvector; requirements, runs, matches,
+  feedback, atomic claiming, lease recovery, cascade and ownership behaviour executed for real.
+- A live run against Ollama (`qwen25-coder-3b`) produced a stored match and an AI explanation.
+
+Not verified, and recorded rather than assumed:
+
+- Semantic retrieval: no embedding model is installed here, so semantic matching has never run
+  end-to-end. Every live run used structured fallback.
+- Gemini: never called with a real key.
+
+Two defects were found by running the live path and then fixed: a single-component match was
+reported as 0/100 instead of scoring, and the explanation prompt contained an example project name
+the model echoed back as fact.
 
